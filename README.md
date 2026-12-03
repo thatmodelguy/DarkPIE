@@ -37,6 +37,22 @@ The executable is `build\Release\DarkPIE.exe`.
 
 Running `build\Release\darkpie_tests.exe` directly gives the same result with one line per check.
 
+For physical-controller checks, use the [controller hardware checklist](docs/controller-hardware-checklist.md).
+
+## Release
+
+`scripts\release.ps1` bumps the patch version in `CMakeLists.txt`, builds and tests, creates `dist\DarkPIE-<version>-windows.zip`, commits the bump, and publishes the annotated GitHub tag and release. The working tree must be clean on `main`, and `gh` must be authenticated.
+
+```powershell
+.\scripts\release.ps1
+```
+
+Pass an explicit version or release notes when needed:
+
+```powershell
+.\scripts\release.ps1 -Version 0.2.0 -ReleaseNotesFile .\release-notes.md
+```
+
 ## Example scripts
 
 `scripts\examples` holds two GlovePIE scripts; open them with File > Open or paste them into a tab:

@@ -50,7 +50,7 @@ LRESULT CALLBACK rawWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 dx = m.lLastX;
                 dy = m.lLastY;
             }
-            mouse->handleRaw(raw->header.hDevice, dx, dy, m.usButtonFlags);
+            mouse->handleRaw(raw->header.hDevice, dx, dy, m.usButtonFlags, static_cast<short>(m.usButtonData));
         }
         return 0;
     }
@@ -136,8 +136,16 @@ MouseDevice::Phys& MouseDevice::phys(int index) {
     return mice_[static_cast<size_t>(index - 1)];
 }
 
-void MouseDevice::handleRaw(void* headerDevice, int dx, int dy, unsigned short buttonFlags) {
+void MouseDevice::handleRaw(void* headerDevice, int dx, int dy, unsigned short buttonFlags, short wheelDelta) {
     addRawDelta(dx, dy);
+    if (buttonFlags & RI_MOUSE_WHEEL) {
+        if (wheelDelta > 0) wheelUp_ = true;
+        else if (wheelDelta < 0) wheelDown_ = true;
+    }
+    if (buttonFlags & RI_MOUSE_HWHEEL) {
+        if (wheelDelta > 0) wheelRight_ = true;
+        else if (wheelDelta < 0) wheelLeft_ = true;
+    }
     auto it = handleIndex_.find(headerDevice);
     int idx = 0;
     if (it == handleIndex_.end()) {
@@ -205,6 +213,7 @@ void MouseDevice::reset() {
     combinedRealX_ = combinedRealY_ = 0;
     pendingRawX_ = pendingRawY_ = 0;
     stickyX_ = stickyY_ = 0;
+    wheelUp_ = wheelDown_ = wheelLeft_ = wheelRight_ = false;
     handleIndex_.clear();
     mice_.clear();
 }
@@ -326,6 +335,10 @@ Value MouseDevice::get(const std::string& name) {
         return Value::boolean(swallow_);
     if (isButton(key) || key == "isdragging")
         return Value::boolean(desiredHeld_.count(key) > 0);
+    if (key == "wheelup") return Value::boolean(wheelUp_);
+    if (key == "wheeldown") return Value::boolean(wheelDown_);
+    if (key == "wheelleft") return Value::boolean(wheelLeft_);
+    if (key == "wheelright") return Value::boolean(wheelRight_);
     if (key == "wheelpresent") return Value::boolean(true);
 
     POINT p{};
@@ -505,6 +518,7 @@ void MouseDevice::set(const std::string& name, const Value& value) {
 void MouseDevice::releaseAllButtons() { desiredHeld_.clear(); }
 
 void MouseDevice::endFrame() {
+    wheelUp_ = wheelDown_ = wheelLeft_ = wheelRight_ = false;
     static const char* buttons[] = {"leftbutton", "rightbutton", "middlebutton", "xbutton1", "xbutton2"};
     for (auto b : buttons) {
         bool want = desiredHeld_.count(b) > 0;

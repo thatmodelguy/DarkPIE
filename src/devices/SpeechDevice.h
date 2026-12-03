@@ -2,6 +2,7 @@
 
 #include "lang/Value.h"
 
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -57,6 +58,15 @@ public:
 
     void setSleepWakeEnabled(bool enabled);
     bool sleepWakeEnabled() const { return sleepWakeEnabled_; }
+    // Phrases used by the built-in sleep/wake commands. Empty input restores
+    // the default. Callers must restart listening for a change to take effect.
+    void setSleepPhrase(std::string phrase);
+    void setWakePhrase(std::string phrase);
+    std::string sleepPhrase() const;
+    std::string wakePhrase() const;
+    bool isSleepWakePhrase(const std::string& phrase) const;
+    inline static constexpr const char* kDefaultSleepPhrase = "go to sleep";
+    inline static constexpr const char* kDefaultWakePhrase = "wake up";
     bool sleeping() const;
     bool consumeWentToSleep();
     bool consumeWokeUp();
@@ -74,8 +84,25 @@ public:
     Value getProperty(const std::string& object, const std::string& name);
     void setProperty(const std::string& object, const std::string& name, const Value& value);
 
+    // The objects whose properties this device serves.
+    static bool isObject(const std::string& object);
+    // Every member a script may spell after that object, in hint order.
+    static const std::vector<std::string>& memberNames(const std::string& object);
+    // Whether a dotted member path is served by that object, using the same
+    // spelling rules as getProperty/setProperty (underscores, voice .text).
+    static bool isMember(const std::string& object, const std::string& name);
+
 private:
-    std::string normalize(std::string s) const;
+    struct Member {
+        const char* name;
+        const char* display;
+        bool speechOnly;  // only exists on a Speech object
+        std::function<Value(SpeechDevice&)> get;
+        std::function<void(SpeechDevice&, const Value&)> set;
+    };
+    static const std::vector<Member>& members();
+
+    static std::string normalize(std::string s);
     bool confidenceOk(int required, int sapiConfidence, bool partial) const;
 
     std::string microphoneId_;
@@ -140,6 +167,8 @@ private:
     bool heardWakeCommandLocked() const;
 
     bool sleepWakeEnabled_ = true;
+    std::string sleepPhrase_ = kDefaultSleepPhrase;
+    std::string wakePhrase_ = kDefaultWakePhrase;
     bool asleep_ = false;
     bool wentToSleep_ = false;
     bool wokeUp_ = false;

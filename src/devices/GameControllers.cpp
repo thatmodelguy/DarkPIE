@@ -41,6 +41,38 @@ int suffixIndex(const std::string& s, const char* prefix, int fallback = 1) {
     return std::max(1, std::stoi(s.substr(n)));
 }
 
+enum class RootSuffix { None, Digits, Any, AnyFixed };
+
+struct ControllerRoot {
+    const char* name;
+    const char* display;
+    const char* kind;
+    RootSuffix suffix;
+};
+
+// Roots this device accepts, in match order. splitRoot dispatches through this
+// table and the script checker hints from the same rows.
+const std::vector<ControllerRoot>& controllerRoots() {
+    static const std::vector<ControllerRoot> roots = {
+        {"joystick", "Joystick", "joystick", RootSuffix::Any},
+        {"joy", "Joy", "joystick", RootSuffix::Digits},
+        {"ppjoy", "PPJoy", "ppjoy", RootSuffix::Any},
+        {"xinput", "XInput", "xinput", RootSuffix::Any},
+        {"xbox", "Xbox", "xinput", RootSuffix::Any},
+        {"wiimote", "Wiimote", "wiimote", RootSuffix::Any},
+        {"nunchuk", "Nunchuk", "nunchuk", RootSuffix::None},
+        {"nunchuck", "Nunchuck", "nunchuk", RootSuffix::None},
+        {"classic", "Classic", "classic", RootSuffix::None},
+        {"guitar", "Guitar", "guitar", RootSuffix::None},
+        {"wiiguitar", "WiiGuitar", "guitar", RootSuffix::None},
+        {"balanceboard", "BalanceBoard", "balance", RootSuffix::None},
+        {"balance", "Balance", "balance", RootSuffix::None},
+        {"any", "Any", "any", RootSuffix::None},
+        {"sixaxis", "Sixaxis", "joystick", RootSuffix::AnyFixed},
+    };
+    return roots;
+}
+
 double diAxis(LONG v) { return clamp1((static_cast<double>(v) - 32767.5) / 32767.5); }
 
 double povDegrees(DWORD pov) {
@@ -141,6 +173,10 @@ struct GameControllers::Impl {
         bool hasClassic = false;
         bool hasGuitar = false;
         bool hasBalance = false;
+        bool extIdKnown = false;
+        unsigned char extId[6]{};
+        ULONGLONG extIdRequestedMs = 0;
+        int extIdRequests = 0;
         bool clA = false, clB = false, clX = false, clY = false;
         bool clPlus = false, clMinus = false, clHome = false;
         bool clUp = false, clDown = false, clLeft = false, clRight = false;
@@ -322,12 +358,10 @@ struct GameControllers::Impl {
             if (ext[i] != 0xFF) empty = false;
         }
         if (empty) {
-            w.hasNunchuk = false;
             w.joyX = w.joyY = 0;
             w.c = w.z = false;
             return;
         }
-        w.hasNunchuk = true;
         w.joyX = clamp1((static_cast<int>(ext[0]) - 128) / 96.0);
         // GlovePIE: JoyY is -1 up, +1 down.
         w.joyY = clamp1((128 - static_cast<int>(ext[1])) / 96.0);
@@ -335,8 +369,26 @@ struct GameControllers::Impl {
         w.c = (ext[5] & 0x02) == 0;
     }
 
+    static void applyExtensionId(const unsigned char* id, Wii& w) {
+        std::memcpy(w.extId, id, 6);
+        w.extIdKnown = true;
+        w.hasNunchuk = id[4] == 0x00 && id[5] == 0x00;
+        w.hasClassic = id[4] == 0x01 && id[5] == 0x01;
+        w.hasGuitar = id[4] == 0x01 && id[5] == 0x03;
+        w.hasBalance = id[4] == 0x04 && id[5] == 0x02;
+    }
+
+    static bool parseExtensionId(const unsigned char* report, DWORD read, Wii& w) {
+        if (read < 12) return false;
+        const int size = ((report[3] >> 4) & 0x0F) + 1;
+        const int error = report[3] & 0x0F;
+        const unsigned short addr = static_cast<unsigned short>((report[4] << 8) | report[5]);
+        if (error != 0 || size < 6 || addr != 0x00FA) return false;
+        applyExtensionId(report + 6, w);
+        return true;
+    }
+
     static void parseClassic(const unsigned char* ext, Wii& w) {
-        w.hasClassic = true;
         w.clJoy1x = clamp1(((ext[0] & 0x3F) - 32) / 32.0);
         w.clJoy1y = clamp1((32 - (ext[1] & 0x3F)) / 32.0);
         int rx = ((ext[0] & 0xC0) >> 3) | ((ext[1] & 0xC0) >> 5) | ((ext[2] & 0x80) >> 7);
@@ -358,7 +410,6 @@ struct GameControllers::Impl {
         w.clY = (b5 & 0x20) == 0;
         w.clB = (b5 & 0x40) == 0;
         w.clZL = (b5 & 0x80) == 0;
-        w.hasGuitar = w.hasClassic;
         w.fret[0] = w.clY;
         w.fret[1] = w.clX;
         w.fret[2] = w.clB;
@@ -369,12 +420,22 @@ struct GameControllers::Impl {
         w.whammy = (w.clJoy2x + 1) * 0.5;
     }
 
+    static void requestExtensionId(Wii& w) {
+        unsigned char req[7] = {
+            0x17, static_cast<unsigned char>(w.rumble ? 0x05 : 0x04), 0xA4, 0x00, 0xFA, 0x00, 0x06};
+        hidOut(w.hid, req, sizeof(req));
+        w.extIdRequestedMs = GetTickCount64();
+        ++w.extIdRequests;
+    }
+
     void initWiimote(Wii& w) {
         if (w.hid == INVALID_HANDLE_VALUE) return;
         unsigned char n55 = 0x55, n00 = 0x00;
         writeMem(w.hid, 0xA400F0, &n55, 1, w.rumble);
         Sleep(10);
         writeMem(w.hid, 0xA400FB, &n00, 1, w.rumble);
+        Sleep(10);
+        requestExtensionId(w);
         Sleep(10);
         unsigned char irOn[2] = {0x13, static_cast<unsigned char>(w.rumble ? 0x05 : 0x04)};
         unsigned char irOn2[2] = {0x1A, static_cast<unsigned char>(w.rumble ? 0x05 : 0x04)};
@@ -438,6 +499,10 @@ struct GameControllers::Impl {
     void pollWiimotes() {
         for (auto& w : wiis) {
             if (w.hid == INVALID_HANDLE_VALUE) continue;
+            if (!w.extIdKnown && w.extIdRequests < 20 &&
+                GetTickCount64() - w.extIdRequestedMs >= 500) {
+                requestExtensionId(w);
+            }
             unsigned char buf[22]{};
             DWORD read = 0;
             OVERLAPPED ov{};
@@ -451,6 +516,10 @@ struct GameControllers::Impl {
             }
             CloseHandle(ov.hEvent);
             if (read < 3) continue;
+            if (buf[0] == 0x21) {
+                parseExtensionId(buf, read, w);
+                continue;
+            }
             unsigned char id = buf[0];
             int off = (id >= 0x30 && id <= 0x37) ? 1 : 0;
             if (off == 0) id = 0x30;
@@ -466,12 +535,12 @@ struct GameControllers::Impl {
             if (id == 0x36 && read >= static_cast<DWORD>(off + 14)) parseIr10(buf + off + 2, w);
             if (id == 0x37 && read >= static_cast<DWORD>(off + 15)) parseIr10(buf + off + 5, w);
             if (id == 0x32 && read >= static_cast<DWORD>(off + 10)) {
-                parseNunchuk(buf + off + 2, w);
-                if (!w.hasNunchuk) parseClassic(buf + off + 2, w);
+                if (w.hasNunchuk) parseNunchuk(buf + off + 2, w);
+                else if (w.hasClassic || w.hasGuitar) parseClassic(buf + off + 2, w);
             }
             if (id == 0x37 && read >= static_cast<DWORD>(off + 21)) {
-                parseNunchuk(buf + off + 15, w);
-                if (!w.hasNunchuk) parseClassic(buf + off + 15, w);
+                if (w.hasNunchuk) parseNunchuk(buf + off + 15, w);
+                else if (w.hasClassic || w.hasGuitar) parseClassic(buf + off + 15, w);
             }
         }
     }
@@ -582,6 +651,8 @@ struct GameControllers::Impl {
         if (rest == "r2") return Value::boolean(btn(8));
         if (rest == "select") return Value::boolean(btn(9));
         if (rest == "start") return Value::boolean(btn(10));
+        if (rest == "l3") return Value::boolean(btn(11));
+        if (rest == "r3") return Value::boolean(btn(12));
         if (rest == "ps") return Value::boolean(btn(13));
         if (rest == "gyro" || rest == "yaw") return Value::number(p ? axis(p->state.lRz) : 0);
         return Value::boolean(false);
@@ -874,130 +945,334 @@ struct GameControllers::Impl {
         }
     }
 
+    struct Stick2 {
+        double x = 0;
+        double y = 0;
+    };
+
+    static Stick2 bestStick(const std::vector<Stick2>& sticks) {
+        Stick2 best;
+        double bestLen = -1;
+        for (const Stick2& s : sticks) {
+            const double len = s.x * s.x + s.y * s.y;
+            if (len > bestLen) {
+                best = s;
+                bestLen = len;
+            }
+        }
+        return best;
+    }
+
+    static bool stickDir(const Stick2& s, const char* dir) {
+        if (std::strcmp(dir, "left") == 0) return s.x < -0.5;
+        if (std::strcmp(dir, "right") == 0) return s.x > 0.5;
+        if (std::strcmp(dir, "up") == 0) return s.y < -0.5;
+        if (std::strcmp(dir, "down") == 0) return s.y > 0.5;
+        return false;
+    }
+
+    static bool runStick(const Stick2& s) { return std::hypot(s.x, s.y) >= 0.5; }
+
+    static double maxAnalog(double value, bool pressed) { return pressed ? std::max(value, 1.0) : value; }
+
+    bool anyXInput(const char* rest) {
+        for (int i = 0; i < 4; ++i)
+            if (xpad[i].exists && xinputGet(i + 1, rest).isTruthy()) return true;
+        return false;
+    }
+
+    bool anyJoystick(const char* rest) {
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i)
+            if (pads[i].attached && joystickGet(i + 1, rest).isTruthy()) return true;
+        return false;
+    }
+
+    bool anyWiimote(const char* rest) {
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i)
+            if (wiiGet(i + 1, rest).isTruthy()) return true;
+        return false;
+    }
+
+    bool anyClassic(const char* rest) {
+        const std::string path = std::string("classic.") + rest;
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i)
+            if (wiis[i].hasClassic && wiiGet(i + 1, path).isTruthy()) return true;
+        return false;
+    }
+
+    bool anyNunchuk(const char* rest) {
+        const std::string path = std::string("nunchuk.") + rest;
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i)
+            if (wiis[i].hasNunchuk && wiiGet(i + 1, path).isTruthy()) return true;
+        return false;
+    }
+
+    bool anyPov(const char* dir) {
+        const std::string path = std::string("pov1.") + dir;
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i)
+            if (pads[i].attached && joystickGet(i + 1, path).isTruthy()) return true;
+        return false;
+    }
+
+    bool anyGameDpad(const char* dir) {
+        return anyXInput(dir) || anyPov(dir) || anyClassic(dir);
+    }
+
+    bool anyDpad(const char* dir) { return anyGameDpad(dir) || anyWiimote(dir); }
+
+    double anyXValue(const char* rest) {
+        double value = 0;
+        for (int i = 0; i < 4; ++i)
+            if (xpad[i].exists) value = std::max(value, xinputGet(i + 1, rest).asNumber());
+        return value;
+    }
+
+    Stick2 anyLeftStick() {
+        std::vector<Stick2> sticks;
+        for (int i = 0; i < 4; ++i) {
+            if (xpad[i].exists)
+                sticks.push_back({xinputGet(i + 1, "joy1x").asNumber(),
+                                  xinputGet(i + 1, "joy1y").asNumber()});
+        }
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i) {
+            if (pads[i].attached)
+                sticks.push_back({joystickGet(i + 1, "x").asNumber(),
+                                  joystickGet(i + 1, "y").asNumber()});
+        }
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i) {
+            if (wiis[i].hasNunchuk)
+                sticks.push_back({wiis[i].joyX, wiis[i].joyY});
+            if (wiis[i].hasClassic)
+                sticks.push_back({wiis[i].clJoy1x, wiis[i].clJoy1y});
+        }
+        return bestStick(sticks);
+    }
+
+    Stick2 anyRightStick() {
+        std::vector<Stick2> sticks;
+        for (int i = 0; i < 4; ++i) {
+            if (xpad[i].exists)
+                sticks.push_back({xinputGet(i + 1, "joy2x").asNumber(),
+                                  xinputGet(i + 1, "joy2y").asNumber()});
+        }
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i) {
+            if (pads[i].attached)
+                sticks.push_back({joystickGet(i + 1, "roll").asNumber(),
+                                  joystickGet(i + 1, "z").asNumber()});
+        }
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i) {
+            if (wiis[i].hasClassic)
+                sticks.push_back({wiis[i].clJoy2x, wiis[i].clJoy2y});
+        }
+        return bestStick(sticks);
+    }
+
+    bool anyLeftDir(const char* dir) {
+        for (int i = 0; i < 4; ++i) {
+            if (xpad[i].exists &&
+                stickDir({xinputGet(i + 1, "joy1x").asNumber(),
+                          xinputGet(i + 1, "joy1y").asNumber()}, dir))
+                return true;
+        }
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i) {
+            if (pads[i].attached &&
+                stickDir({joystickGet(i + 1, "x").asNumber(),
+                          joystickGet(i + 1, "y").asNumber()}, dir))
+                return true;
+        }
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i) {
+            if (wiis[i].hasNunchuk && stickDir({wiis[i].joyX, wiis[i].joyY}, dir)) return true;
+            if (wiis[i].hasClassic &&
+                stickDir({wiis[i].clJoy1x, wiis[i].clJoy1y}, dir))
+                return true;
+        }
+        return false;
+    }
+
+    bool anyRightDir(const char* dir) {
+        for (int i = 0; i < 4; ++i) {
+            if (xpad[i].exists &&
+                stickDir({xinputGet(i + 1, "joy2x").asNumber(),
+                          xinputGet(i + 1, "joy2y").asNumber()}, dir))
+                return true;
+        }
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i) {
+            if (pads[i].attached &&
+                stickDir({joystickGet(i + 1, "roll").asNumber(),
+                          joystickGet(i + 1, "z").asNumber()}, dir))
+                return true;
+        }
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i) {
+            if (wiis[i].hasClassic &&
+                stickDir({wiis[i].clJoy2x, wiis[i].clJoy2y}, dir))
+                return true;
+        }
+        return false;
+    }
+
+    double anyVibration(const char* rest) {
+        double value = 0;
+        for (int i = 0; i < 4; ++i)
+            if (xpad[i].exists) value = std::max(value, xinputGet(i + 1, rest).asNumber());
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i)
+            if (pads[i].attached) value = std::max(value, joystickGet(i + 1, rest).asNumber());
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i)
+            if (wiis[i].exists && wiiGet(i + 1, "rumble").isTruthy()) value = 1;
+        return value;
+    }
+
+    void anySet(std::string rest, const Value& value) {
+        rest = canon(rest);
+        if (rest != "vibration1" && rest != "vibration2") return;
+        for (int i = 0; i < 4; ++i) xinputSet(i + 1, rest, value);
+        for (int i = 0; i < static_cast<int>(pads.size()); ++i) joystickSet(i + 1, rest, value);
+        for (int i = 0; i < static_cast<int>(wiis.size()); ++i)
+            if (wiis[i].exists) wiiSet(i + 1, "rumble", value);
+    }
+
     Value anyGet(std::string rest) {
         rest = canon(rest);
-        auto firstX = [&](const char* n) { return xinputGet(1, n); };
-        auto firstJ = [&](const char* n) { return joystickGet(1, n); };
-        auto firstW = [&](const char* n) { return wiiGet(1, n); };
+        const Stick2 left = anyLeftStick();
+        const Stick2 right = anyRightStick();
         if (rest == "joy1x") {
-            if (xpad[0].exists) return xinputGet(1, "joy1x");
-            return joystickGet(1, "x");
+            return Value::number(left.x);
         }
         if (rest == "joy1y") {
-            if (xpad[0].exists) return xinputGet(1, "joy1y");
-            return joystickGet(1, "y");
+            return Value::number(left.y);
         }
         if (rest == "joy2x") {
-            if (xpad[0].exists) return xinputGet(1, "joy2x");
-            return joystickGet(1, "roll");
+            return Value::number(right.x);
         }
         if (rest == "joy2y") {
-            if (xpad[0].exists) return xinputGet(1, "joy2y");
-            return joystickGet(1, "z");
+            return Value::number(right.y);
         }
-        if (rest == "dpadleft" || rest == "left")
-            return Value::boolean(firstX("left").isTruthy() || firstJ("left").isTruthy() || firstW("left").isTruthy());
-        if (rest == "dpadright" || rest == "right")
-            return Value::boolean(firstX("right").isTruthy() || firstJ("right").isTruthy() || firstW("right").isTruthy());
-        if (rest == "dpadup" || rest == "up")
-            return Value::boolean(firstX("up").isTruthy() || firstJ("up").isTruthy() || firstW("up").isTruthy());
-        if (rest == "dpaddown" || rest == "down")
-            return Value::boolean(firstX("down").isTruthy() || firstJ("down").isTruthy() || firstW("down").isTruthy());
+        if (rest == "joy1run") return Value::boolean(runStick(left));
+        if (rest == "joy2run") return Value::boolean(runStick(right));
+        if (rest == "dpadleft") return Value::boolean(anyDpad("left"));
+        if (rest == "dpadright") return Value::boolean(anyDpad("right"));
+        if (rest == "dpadup") return Value::boolean(anyDpad("up"));
+        if (rest == "dpaddown") return Value::boolean(anyDpad("down"));
+        if (rest == "left") return Value::boolean(anyDpad("left") || anyLeftDir("left"));
+        if (rest == "right") return Value::boolean(anyDpad("right") || anyLeftDir("right"));
+        if (rest == "up") return Value::boolean(anyDpad("up") || anyLeftDir("up"));
+        if (rest == "down") return Value::boolean(anyDpad("down") || anyLeftDir("down"));
+        if (rest == "leftthumbleft")
+            return Value::boolean(anyGameDpad("left") || anyLeftDir("left"));
+        if (rest == "leftthumbright")
+            return Value::boolean(anyGameDpad("right") || anyLeftDir("right"));
+        if (rest == "leftthumbup")
+            return Value::boolean(anyGameDpad("up") || anyLeftDir("up"));
+        if (rest == "leftthumbdown")
+            return Value::boolean(anyGameDpad("down") || anyLeftDir("down"));
+        if (rest == "rightthumbleft")
+            return Value::boolean(anyRightDir("left") || anyWiimote("left"));
+        if (rest == "rightthumbright")
+            return Value::boolean(anyRightDir("right") || anyWiimote("right"));
+        if (rest == "rightthumbup")
+            return Value::boolean(anyRightDir("up") || anyWiimote("up"));
+        if (rest == "rightthumbdown")
+            return Value::boolean(anyRightDir("down") || anyWiimote("down"));
         if (rest == "a" || rest == "cross")
-            return Value::boolean(firstX("a").isTruthy() || firstJ("button1").isTruthy() || firstW("b").isTruthy());
+            return Value::boolean(anyXInput("a") || anyJoystick("button1") || anyWiimote("b") ||
+                                  anyClassic("b"));
         if (rest == "b" || rest == "circle")
-            return Value::boolean(firstX("b").isTruthy() || firstJ("button2").isTruthy() || firstW("a").isTruthy());
+            return Value::boolean(anyXInput("b") || anyJoystick("button2") || anyWiimote("a") ||
+                                  anyClassic("a"));
         if (rest == "x" || rest == "square")
-            return Value::boolean(firstX("x").isTruthy() || firstJ("button3").isTruthy() || firstW("two").isTruthy());
+            return Value::boolean(anyXInput("x") || anyJoystick("button3") || anyWiimote("two") ||
+                                  anyClassic("y"));
         if (rest == "y" || rest == "triangle")
-            return Value::boolean(firstX("y").isTruthy() || firstJ("button4").isTruthy() || firstW("one").isTruthy());
+            return Value::boolean(anyXInput("y") || anyJoystick("button4") || anyWiimote("one") ||
+                                  anyClassic("x"));
         if (rest == "start")
-            return Value::boolean(firstX("start").isTruthy() || firstW("plus").isTruthy());
+            return Value::boolean(anyXInput("start") || anyJoystick("start") || anyWiimote("plus") ||
+                                  anyClassic("plus"));
         if (rest == "select" || rest == "back")
-            return Value::boolean(firstX("back").isTruthy() || firstW("minus").isTruthy());
-        if (rest == "home") return firstW("home");
-        if (rest == "lefttrigger" || rest == "l2") return firstX("lefttrigger");
-        if (rest == "righttrigger" || rest == "r2" || rest == "r1") {
-            if (xpad[0].exists) return rest == "r1" ? firstX("rightshoulder") : firstX("righttrigger");
-            return firstW("b");
-        }
-        if (rest == "l1" || rest == "leftshoulder") return firstX("leftshoulder");
-        if (rest == "l3") return firstX("leftthumb");
-        if (rest == "r3") return firstX("rightthumb");
-        if (rest == "vibration1") return xpad[0].exists ? firstX("vibration1") : firstJ("vibration1");
-        if (rest == "vibration2") return xpad[0].exists ? firstX("vibration2") : firstJ("vibration2");
+            return Value::boolean(anyXInput("back") || anyJoystick("select") || anyWiimote("minus") ||
+                                  anyClassic("minus"));
+        if (rest == "home") return Value::boolean(anyJoystick("ps") || anyWiimote("home") || anyClassic("home"));
+        if (rest == "lefttrigger")
+            return Value::number(maxAnalog(maxAnalog(anyXValue("lefttrigger"), anyJoystick("l1")),
+                                            anyNunchuk("z") || anyClassic("l")));
+        if (rest == "righttrigger")
+            return Value::number(maxAnalog(maxAnalog(anyXValue("righttrigger"), anyJoystick("r1")),
+                                            anyWiimote("b") || anyClassic("r")));
+        if (rest == "l1" || rest == "leftshoulder")
+            return Value::boolean(anyXInput("leftshoulder") || anyJoystick("l1") || anyNunchuk("c") ||
+                                  anyClassic("zl"));
+        if (rest == "l2")
+            return Value::number(maxAnalog(maxAnalog(anyXValue("lefttrigger"), anyJoystick("l2")),
+                                            anyNunchuk("z") || anyClassic("l")));
+        if (rest == "r1")
+            return Value::boolean(anyXInput("rightshoulder") || anyJoystick("r1") || anyWiimote("b") ||
+                                  anyClassic("zr"));
+        if (rest == "r2")
+            return Value::number(maxAnalog(maxAnalog(anyXValue("righttrigger"), anyJoystick("r2")),
+                                            anyXInput("rightshoulder") || anyClassic("zr")));
+        if (rest == "l3") return Value::boolean(anyXInput("leftthumb") || anyJoystick("l3"));
+        if (rest == "r3") return Value::boolean(anyXInput("rightthumb") || anyJoystick("r3"));
+        if (rest == "rightthumbbutton1")
+            return Value::boolean(anyXInput("y") || anyJoystick("button4") || anyWiimote("a") ||
+                                  anyClassic("x"));
+        if (rest == "rightthumbbutton2")
+            return Value::boolean(anyXInput("x") || anyJoystick("button3") || anyWiimote("minus") ||
+                                  anyClassic("y"));
+        if (rest == "rightthumbbutton3")
+            return Value::boolean(anyXInput("a") || anyJoystick("button1") || anyWiimote("home") ||
+                                  anyClassic("b"));
+        if (rest == "rightthumbbutton4")
+            return Value::boolean(anyXInput("b") || anyJoystick("button2") || anyWiimote("plus") ||
+                                  anyClassic("a"));
+        if (rest == "rightthumbbutton5")
+            return Value::boolean(anyXInput("start") || anyJoystick("start") || anyWiimote("one") ||
+                                  anyClassic("plus"));
+        if (rest == "rightthumbbutton6")
+            return Value::boolean(anyXInput("rightthumb") || anyJoystick("r3") || anyWiimote("two") ||
+                                  anyClassic("home"));
+        if (rest == "leftthumbbutton1")
+            return Value::boolean(anyXInput("back") || anyJoystick("select") || anyClassic("minus"));
+        if (rest == "leftthumbbutton2")
+            return Value::boolean(anyXInput("leftthumb") || anyJoystick("l3") || anyClassic("home"));
+        if (rest == "leftthumbbutton3") return Value::boolean(anyJoystick("ps"));
+        if (rest == "vibration1") return Value::number(anyVibration("vibration1"));
+        if (rest == "vibration2") return Value::number(anyVibration("vibration2"));
         return Value::boolean(false);
     }
 
     void splitRoot(const std::string& root, std::string& kind, int& index) {
-        std::string r = canon(root);
-        index = 1;
-        if (r == "joy" || r == "joystick") {
-            kind = "joystick";
-            return;
-        }
-        if (startsWith(r, "joystick")) {
-            kind = "joystick";
-            index = suffixIndex(r, "joystick", 1);
-            return;
-        }
-        if (startsWith(r, "joy") && r.size() > 3 && std::isdigit(static_cast<unsigned char>(r[3]))) {
-            kind = "joystick";
-            index = suffixIndex(r, "joy", 1);
-            return;
-        }
-        if (r == "ppjoy" || startsWith(r, "ppjoy")) {
-            kind = "ppjoy";
-            index = r == "ppjoy" ? 1 : suffixIndex(r, "ppjoy", 1);
-            return;
-        }
-        if (r == "xinput" || startsWith(r, "xinput") || r == "xbox" || startsWith(r, "xbox")) {
-            kind = "xinput";
-            if (r == "xinput" || r == "xbox") index = 1;
-            else if (startsWith(r, "xinput")) index = suffixIndex(r, "xinput", 1);
-            else index = suffixIndex(r, "xbox", 1);
-            return;
-        }
-        if (r == "wiimote" || startsWith(r, "wiimote")) {
-            kind = "wiimote";
-            index = r == "wiimote" ? 1 : suffixIndex(r, "wiimote", 1);
-            return;
-        }
-        if (r == "nunchuk" || r == "nunchuck") {
-            kind = "nunchuk";
-            index = 1;
-            return;
-        }
-        if (r == "classic") {
-            kind = "classic";
-            index = 1;
-            return;
-        }
-        if (r == "guitar" || r == "wiiguitar") {
-            kind = "guitar";
-            index = 1;
-            return;
-        }
-        if (r == "balanceboard" || r == "balance") {
-            kind = "balance";
-            index = 1;
-            return;
-        }
-        if (r == "any") {
-            kind = "any";
-            return;
-        }
-        if (r == "sixaxis" || startsWith(r, "sixaxis")) {
-            kind = "joystick";
-            index = 1;
-            return;
-        }
+        const std::string r = canon(root);
         kind.clear();
+        index = 1;
+        for (const auto& entry : controllerRoots()) {
+            const size_t n = std::strlen(entry.name);
+            if (r.compare(0, n, entry.name) != 0) continue;
+            if (r.size() == n) {
+                kind = entry.kind;
+                return;
+            }
+            if (entry.suffix == RootSuffix::None) continue;
+            const std::string tail = r.substr(n);
+            const bool digits = deviceRoots::hasIndexSuffix(tail);
+            if (entry.suffix == RootSuffix::Digits && !digits) continue;
+            kind = entry.kind;
+            if (entry.suffix != RootSuffix::AnyFixed && digits) index = suffixIndex(r, entry.name, 1);
+            return;
+        }
     }
 };
 
 GameControllers::GameControllers() : impl_(new Impl) {}
 GameControllers::~GameControllers() { delete impl_; }
+
+const std::vector<DeviceRootName>& GameControllers::rootNames() {
+    static const std::vector<DeviceRootName> names = [] {
+        std::vector<DeviceRootName> out;
+        for (const auto& root : controllerRoots())
+            out.push_back({root.name, root.display, root.suffix != RootSuffix::None, true});
+        return out;
+    }();
+    return names;
+}
 
 bool GameControllers::handles(const std::string& root) {
     std::string kind;
@@ -1034,10 +1309,7 @@ void GameControllers::set(const std::string& root, const std::string& rest, cons
     else if (kind == "xinput") impl_->xinputSet(index, rest, value);
     else if (kind == "ppjoy") impl_->ppjoySet(index, rest, value);
     else if (kind == "wiimote") impl_->wiiSet(index, rest, value);
-    else if (kind == "any") {
-        impl_->xinputSet(1, rest, value);
-        impl_->joystickSet(1, rest, value);
-    }
+    else if (kind == "any") impl_->anySet(rest, value);
 }
 
 void GameControllers::poll() {
@@ -1070,4 +1342,67 @@ void GameControllers::sendWiimote(int index, int report, const std::vector<int>&
     for (size_t i = 0; i < bytes.size() && i + 1 < sizeof(buf); ++i)
         buf[i + 1] = static_cast<unsigned char>(bytes[i]);
     impl_->hidOut(w->hid, buf, static_cast<int>(std::min<size_t>(bytes.size() + 1, sizeof(buf))));
+}
+
+void GameControllers::injectXInput(int index, const XInputInjection& state) {
+    if (index < 1 || index > 4) return;
+    impl_->inited = true; // keep hardware discovery out of injected tests
+    Impl::XPad& pad = impl_->xpad[index - 1];
+    pad.exists = state.connected;
+    pad.state.Gamepad.wButtons = state.buttons;
+    pad.state.Gamepad.bLeftTrigger = state.leftTrigger;
+    pad.state.Gamepad.bRightTrigger = state.rightTrigger;
+    pad.state.Gamepad.sThumbLX = state.leftX;
+    pad.state.Gamepad.sThumbLY = state.leftY;
+    pad.state.Gamepad.sThumbRX = state.rightX;
+    pad.state.Gamepad.sThumbRY = state.rightY;
+}
+
+void GameControllers::injectNunchuk(int index, const NunchukInjection& state) {
+    if (index < 1) return;
+    impl_->inited = true; // keep hardware discovery out of injected tests
+    if (static_cast<int>(impl_->wiis.size()) < index) impl_->wiis.resize(static_cast<size_t>(index));
+    Impl::Wii& wii = impl_->wiis[static_cast<size_t>(index - 1)];
+    wii.exists = state.connected;
+    wii.hasNunchuk = state.connected;
+    wii.hasClassic = false;
+    wii.hasGuitar = false;
+    wii.hasBalance = false;
+    wii.extIdKnown = state.connected;
+    wii.joyX = state.x;
+    wii.joyY = state.y;
+    wii.c = state.c;
+    wii.z = state.z;
+}
+
+void GameControllers::injectClassic(int index, const ClassicInjection& state) {
+    if (index < 1) return;
+    impl_->inited = true; // keep hardware discovery out of injected tests
+    if (static_cast<int>(impl_->wiis.size()) < index) impl_->wiis.resize(static_cast<size_t>(index));
+    Impl::Wii& wii = impl_->wiis[static_cast<size_t>(index - 1)];
+    wii.exists = state.connected;
+    wii.hasNunchuk = false;
+    wii.hasClassic = state.connected;
+    wii.hasGuitar = false;
+    wii.hasBalance = false;
+    wii.extIdKnown = state.connected;
+    wii.clA = state.a;
+    wii.clB = state.b;
+    wii.clX = state.x;
+    wii.clY = state.y;
+    wii.clUp = state.up;
+    wii.clDown = state.down;
+    wii.clLeft = state.left;
+    wii.clRight = state.right;
+    wii.clPlus = state.plus;
+    wii.clMinus = state.minus;
+    wii.clHome = state.home;
+    wii.clL = state.l;
+    wii.clR = state.r;
+    wii.clZL = state.zl;
+    wii.clZR = state.zr;
+    wii.clJoy1x = state.leftX;
+    wii.clJoy1y = state.leftY;
+    wii.clJoy2x = state.rightX;
+    wii.clJoy2y = state.rightY;
 }

@@ -1,10 +1,10 @@
 #pragma once
 
 #include "Ast.h"
+#include "Builtins.h"
 #include "Value.h"
 
 #include <chrono>
-#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +26,11 @@ public:
 
 private:
     enum class Flow { Next, SkipRest };
+
+    // Defined next to the handlers in Vm.cpp; the table is the only list of builtins.
+    static const std::vector<builtins::Entry>& builtins();
+    friend const std::vector<builtins::Entry>& builtins::entries();
+    friend struct builtins::Args;
 
     Value eval(const Expr& expr, DeviceBus& bus);
     Flow exec(const Stmt& stmt, DeviceBus& bus, bool inIf);

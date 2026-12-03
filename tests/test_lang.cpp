@@ -1,12 +1,18 @@
+#include <Windows.h>
+#include <xinput.h>
+
 #include "devices/DeviceBus.h"
+#include "devices/GameControllers.h"
 #include "devices/KeyboardDevice.h"
 #include "devices/MouseDevice.h"
 #include "devices/SpeechDevice.h"
+#include "lang/Builtins.h"
 #include "lang/Lexer.h"
 #include "lang/Parser.h"
 #include "lang/ScriptCheck.h"
 #include "lang/Vm.h"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -28,6 +34,12 @@ static Program parse(const std::string& src) {
     Lexer lexer(src);
     Parser parser(lexer.tokenize());
     return parser.parse();
+}
+
+static Program parseAll(const std::string& src) {
+    Lexer lexer(src);
+    Parser parser(lexer.tokenize());
+    return parser.parseAll();
 }
 
 int main() {
@@ -178,6 +190,191 @@ int main() {
         check(p.error.empty(), "parse joystick/wiimote/xinput/any script");
     }
     {
+        Program p = parse("debug = Any.Joy1X\n"
+                          "debug = Any.Joy1Y\n"
+                          "debug = Any.Joy2X\n"
+                          "debug = Any.Joy2Y\n"
+                          "debug = Any.DPadLeft\n"
+                          "debug = Any.DPadRight\n"
+                          "debug = Any.DPadUp\n"
+                          "debug = Any.DPadDown\n"
+                          "debug = Any.Left\n"
+                          "debug = Any.Right\n"
+                          "debug = Any.Up\n"
+                          "debug = Any.Down\n"
+                          "debug = Any.LeftThumbLeft\n"
+                          "debug = Any.LeftThumbRight\n"
+                          "debug = Any.LeftThumbUp\n"
+                          "debug = Any.LeftThumbDown\n"
+                          "debug = Any.RightThumbLeft\n"
+                          "debug = Any.RightThumbRight\n"
+                          "debug = Any.RightThumbUp\n"
+                          "debug = Any.RightThumbDown\n"
+                          "debug = Any.Joy1Run\n"
+                          "debug = Any.Joy2Run\n"
+                          "debug = Any.L3\n"
+                          "debug = Any.R3\n"
+                          "debug = Any.LeftTrigger\n"
+                          "debug = Any.RightTrigger\n"
+                          "debug = Any.L1\n"
+                          "debug = Any.L2\n"
+                          "debug = Any.R1\n"
+                          "debug = Any.R2\n"
+                          "debug = Any.Select\n"
+                          "debug = Any.Start\n"
+                          "debug = Any.Home\n"
+                          "debug = Any.Triangle\n"
+                          "debug = Any.Circle\n"
+                          "debug = Any.Cross\n"
+                          "debug = Any.Square\n"
+                          "debug = Any.RightThumbButton1\n"
+                          "debug = Any.RightThumbButton2\n"
+                          "debug = Any.RightThumbButton3\n"
+                          "debug = Any.RightThumbButton4\n"
+                          "debug = Any.RightThumbButton5\n"
+                          "debug = Any.RightThumbButton6\n"
+                          "debug = Any.LeftThumbButton1\n"
+                          "debug = Any.LeftThumbButton2\n"
+                          "debug = Any.LeftThumbButton3\n");
+        if (!p.error.empty()) std::cerr << "any fields parse: " << p.error << " line " << p.errorLine << "\n";
+        check(p.error.empty(), "parse documented Any controller fields");
+    }
+    {
+        GameControllers controllers;
+        controllers.dryRun = true;
+        GameControllers::XInputInjection pad;
+        pad.connected = true;
+        pad.buttons = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y |
+                      XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_LEFT_SHOULDER |
+                      XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        pad.leftTrigger = 200;
+        pad.rightTrigger = 200;
+        pad.leftX = -30000;
+        pad.leftY = 30000;
+        pad.rightX = 30000;
+        pad.rightY = -30000;
+        controllers.injectXInput(1, pad);
+        check(controllers.get("XInput", "Joy1Y").asNumber() < -0.9,
+              "XInput Joy1Y is negative when the left stick is up");
+        check(controllers.get("XInput", "Joy2Y").asNumber() > 0.9,
+              "XInput Joy2Y is positive when the right stick is down");
+        check(controllers.get("Any", "A").isTruthy(), "Any.A maps XInput A");
+        check(controllers.get("Any", "B").isTruthy(), "Any.B maps XInput B");
+        check(controllers.get("Any", "X").isTruthy(), "Any.X maps XInput X");
+        check(controllers.get("Any", "Y").isTruthy(), "Any.Y maps XInput Y");
+        check(controllers.get("Any", "Start").isTruthy(), "Any.Start maps XInput Start");
+        check(controllers.get("Any", "Select").isTruthy(), "Any.Select maps XInput Back");
+        check(controllers.get("Any", "L1").isTruthy(), "Any.L1 maps XInput LeftShoulder");
+        check(controllers.get("Any", "R1").isTruthy(), "Any.R1 maps XInput RightShoulder");
+        check(controllers.get("Any", "LeftTrigger").asNumber() > 0.7, "Any.LeftTrigger maps XInput trigger");
+        check(controllers.get("Any", "RightTrigger").asNumber() > 0.7, "Any.RightTrigger maps XInput trigger");
+        check(controllers.get("Any", "L2").asNumber() > 0.7, "Any.L2 maps XInput trigger");
+        check(controllers.get("Any", "R2").isTruthy(), "Any.R2 maps XInput RightShoulder");
+        check(controllers.get("Any", "LeftThumbLeft").isTruthy(), "Any.LeftThumbLeft maps XInput left stick");
+        check(controllers.get("Any", "LeftThumbUp").isTruthy(), "Any.LeftThumbUp maps XInput left stick");
+        check(controllers.get("Any", "RightThumbRight").isTruthy(), "Any.RightThumbRight maps XInput right stick");
+        check(controllers.get("Any", "RightThumbDown").isTruthy(), "Any.RightThumbDown maps XInput right stick");
+        check(controllers.get("Any", "Joy1Run").isTruthy(), "Any.Joy1Run maps XInput left stick");
+        check(controllers.get("Any", "Joy2Run").isTruthy(), "Any.Joy2Run maps XInput right stick");
+
+        pad.buttons = XINPUT_GAMEPAD_LEFT_THUMB;
+        controllers.injectXInput(1, pad);
+        check(controllers.get("Any", "L3").isTruthy(), "Any.L3 maps XInput LeftThumb");
+        check(!controllers.get("Any", "R3").isTruthy(), "Any.R3 is clear without XInput RightThumb");
+        pad.buttons = XINPUT_GAMEPAD_RIGHT_THUMB;
+        controllers.injectXInput(1, pad);
+        check(!controllers.get("Any", "L3").isTruthy(), "Any.L3 is clear without XInput LeftThumb");
+        check(controllers.get("Any", "R3").isTruthy(), "Any.R3 maps XInput RightThumb");
+    }
+    {
+        GameControllers controllers;
+        controllers.dryRun = true;
+        GameControllers::NunchukInjection nunchuk;
+        nunchuk.connected = true;
+        nunchuk.x = 1.0;
+        nunchuk.y = -1.0;
+        nunchuk.c = true;
+        nunchuk.z = true;
+        controllers.injectNunchuk(1, nunchuk);
+        check(controllers.get("Any", "Right").isTruthy(), "Any.Right maps Nunchuk stick");
+        check(controllers.get("Any", "Up").isTruthy(), "Any.Up maps Nunchuk stick");
+        check(controllers.get("Any", "LeftThumbRight").isTruthy(), "Any.LeftThumbRight maps Nunchuk");
+        check(controllers.get("Any", "LeftThumbUp").isTruthy(), "Any.LeftThumbUp maps Nunchuk");
+        check(controllers.get("Any", "Joy1Run").isTruthy(), "Any.Joy1Run maps Nunchuk stick");
+        check(controllers.get("Any", "L1").isTruthy(), "Any.L1 maps Nunchuk C");
+        check(controllers.get("Any", "LeftTrigger").isTruthy(), "Any.LeftTrigger maps Nunchuk Z");
+        check(controllers.get("Any", "L2").isTruthy(), "Any.L2 maps Nunchuk Z");
+        check(!controllers.get("Any", "RightThumbRight").isTruthy(), "Nunchuk has no right thumb");
+        check(!controllers.get("Any", "Joy2Run").isTruthy(), "Nunchuk has no second run stick");
+    }
+    {
+        GameControllers controllers;
+        controllers.dryRun = true;
+        GameControllers::ClassicInjection classic;
+        auto classicButton = [&](bool GameControllers::ClassicInjection::*field) {
+            classic = {};
+            classic.connected = true;
+            classic.*field = true;
+            controllers.injectClassic(1, classic);
+        };
+        classicButton(&GameControllers::ClassicInjection::b);
+        check(controllers.get("Any", "A").isTruthy(), "Any.A maps Classic B");
+        check(!controllers.get("Any", "B").isTruthy(), "Classic B does not map Any.B");
+        classicButton(&GameControllers::ClassicInjection::a);
+        check(controllers.get("Any", "B").isTruthy(), "Any.B maps Classic A");
+        check(!controllers.get("Any", "A").isTruthy(), "Classic A does not map Any.A");
+        classicButton(&GameControllers::ClassicInjection::y);
+        check(controllers.get("Any", "X").isTruthy(), "Any.X maps Classic Y");
+        check(!controllers.get("Any", "Y").isTruthy(), "Classic Y does not map Any.Y");
+        classicButton(&GameControllers::ClassicInjection::x);
+        check(controllers.get("Any", "Y").isTruthy(), "Any.Y maps Classic X");
+        check(!controllers.get("Any", "X").isTruthy(), "Classic X does not map Any.X");
+        classicButton(&GameControllers::ClassicInjection::plus);
+        check(controllers.get("Any", "Start").isTruthy(), "Any.Start maps Classic Plus");
+        check(!controllers.get("Any", "Select").isTruthy(), "Classic Plus does not map Select");
+        classicButton(&GameControllers::ClassicInjection::minus);
+        check(controllers.get("Any", "Select").isTruthy(), "Any.Select maps Classic Minus");
+        check(!controllers.get("Any", "Start").isTruthy(), "Classic Minus does not map Start");
+        classicButton(&GameControllers::ClassicInjection::home);
+        check(controllers.get("Any", "Home").isTruthy(), "Any.Home maps Classic Home");
+        classicButton(&GameControllers::ClassicInjection::zl);
+        check(controllers.get("Any", "L1").isTruthy(), "Any.L1 maps Classic ZL");
+        classicButton(&GameControllers::ClassicInjection::zr);
+        check(controllers.get("Any", "R1").isTruthy(), "Any.R1 maps Classic ZR");
+        classicButton(&GameControllers::ClassicInjection::l);
+        check(controllers.get("Any", "LeftTrigger").isTruthy(), "Any.LeftTrigger maps Classic L");
+        check(controllers.get("Any", "L2").isTruthy(), "Any.L2 maps Classic L");
+        classicButton(&GameControllers::ClassicInjection::r);
+        check(controllers.get("Any", "RightTrigger").isTruthy(), "Any.RightTrigger maps Classic R");
+        classicButton(&GameControllers::ClassicInjection::up);
+        check(controllers.get("Any", "DPadUp").isTruthy(), "Any.DPadUp maps Classic Up");
+        check(!controllers.get("Any", "DPadDown").isTruthy(), "Classic Up does not map DPadDown");
+        classicButton(&GameControllers::ClassicInjection::down);
+        check(controllers.get("Any", "DPadDown").isTruthy(), "Any.DPadDown maps Classic Down");
+        classicButton(&GameControllers::ClassicInjection::left);
+        check(controllers.get("Any", "DPadLeft").isTruthy(), "Any.DPadLeft maps Classic Left");
+        classicButton(&GameControllers::ClassicInjection::right);
+        check(controllers.get("Any", "DPadRight").isTruthy(), "Any.DPadRight maps Classic Right");
+
+        classic = {};
+        classic.connected = true;
+        classic.leftX = 1.0;
+        classic.leftY = -1.0;
+        classic.rightX = -1.0;
+        classic.rightY = 1.0;
+        controllers.injectClassic(1, classic);
+        check(controllers.get("Any", "Right").isTruthy(), "Any.Right maps Classic left stick");
+        check(controllers.get("Any", "Up").isTruthy(), "Any.Up maps Classic left stick");
+        check(controllers.get("Any", "LeftThumbRight").isTruthy(), "Any.LeftThumbRight maps Classic left stick");
+        check(controllers.get("Any", "LeftThumbUp").isTruthy(), "Any.LeftThumbUp maps Classic left stick");
+        check(controllers.get("Any", "Joy1Run").isTruthy(), "Any.Joy1Run maps Classic left stick");
+        check(controllers.get("Any", "RightThumbLeft").isTruthy(), "Any.RightThumbLeft maps Classic right stick");
+        check(controllers.get("Any", "RightThumbDown").isTruthy(), "Any.RightThumbDown maps Classic right stick");
+        check(controllers.get("Any", "Joy2Run").isTruthy(), "Any.Joy2Run maps Classic right stick");
+        check(!controllers.get("Any", "L3").isTruthy(), "Classic has no L3");
+        check(!controllers.get("Any", "R3").isTruthy(), "Classic has no R3");
+    }
+    {
         Program p = parse("if starting then var.Control = 1\n"
                           "W = XInput1.Joy1Y > 0.2\n"
                           "S = XInput1.Joy1Y < -0.2\n"
@@ -261,6 +458,32 @@ int main() {
         check(bus.get("wiimote.nunchuk.joyx").asNumber() == 0, "nunchuk JoyX is 0 without hardware");
     }
     {
+        MouseDevice mouse;
+        mouse.dryRun = true;
+        mouse.handleRaw(nullptr, 0, 0, RI_MOUSE_WHEEL, WHEEL_DELTA);
+        check(mouse.get("wheelup").isTruthy(), "raw wheel up is readable");
+        check(!mouse.get("wheeldown").isTruthy(), "raw wheel up does not signal down");
+        check(!mouse.get("wheelleft").isTruthy(), "raw wheel up does not signal left");
+        check(!mouse.get("wheelright").isTruthy(), "raw wheel up does not signal right");
+        mouse.endFrame();
+        check(!mouse.get("wheelup").isTruthy(), "wheel event lasts one frame");
+        mouse.handleRaw(nullptr, 0, 0, RI_MOUSE_WHEEL, -WHEEL_DELTA);
+        check(mouse.get("wheeldown").isTruthy(), "raw wheel down is readable");
+        check(!mouse.get("wheelup").isTruthy(), "raw wheel down does not signal up");
+        mouse.endFrame();
+        check(!mouse.get("wheeldown").isTruthy(), "wheel down event lasts one frame");
+        mouse.handleRaw(nullptr, 0, 0, RI_MOUSE_HWHEEL, -WHEEL_DELTA);
+        check(mouse.get("wheelleft").isTruthy(), "raw wheel left is readable");
+        check(!mouse.get("wheelright").isTruthy(), "raw wheel left does not signal right");
+        mouse.endFrame();
+        check(!mouse.get("wheelleft").isTruthy(), "horizontal wheel event lasts one frame");
+        mouse.handleRaw(nullptr, 0, 0, RI_MOUSE_HWHEEL, WHEEL_DELTA);
+        check(mouse.get("wheelright").isTruthy(), "raw wheel right is readable");
+        check(!mouse.get("wheelleft").isTruthy(), "raw wheel right does not signal left");
+        mouse.endFrame();
+        check(!mouse.get("wheelright").isTruthy(), "wheel right event lasts one frame");
+    }
+    {
         DeviceBus bus;
         bus.dryRun = true;
         bus.keyboard().dryRun = true;
@@ -336,6 +559,13 @@ int main() {
             if (s == "scroll right") hasScroll = true;
         }
         check(hasFire && hasRadio && hasScroll, "collect phrases from Microphone.Said and said()");
+    }
+    {
+        Vm vm;
+        vm.load(parse("Key.A = said(\"alpha\") and askedfor(\" beta \") and say(\"not a phrase\")\n"));
+        auto phrases = vm.collectSaidPhrases();
+        check(phrases.size() == 2 && phrases[0] == "alpha" && phrases[1] == "beta",
+              "speech aliases pre-register their phrases");
     }
     {
         DeviceBus bus;
@@ -452,6 +682,37 @@ int main() {
         check(p.statements.size() == 3, "driving mode is three ifs");
     }
     {
+        // Jericho/Witcher 2: four inner ifs end with inline elses and no endif,
+        // then the outer if has its own inline else and closes with one endif.
+        Program p = parse(
+            "if var.mouse = true then\n"
+            "   mouse.swallow = true\n"
+            "   if delta(smooth(mouse.DirectInputX))<-10 then\n"
+            "      key.left=1\n"
+            "      else key.left=0\n"
+            "   if delta(smooth(mouse.DirectInputX))>10 then\n"
+            "      key.right=1\n"
+            "      else key.right=0\n"
+            "   if delta(smooth(mouse.DirectInputY))<-10\n"
+            "      key.up=1\n"
+            "      else key.up=0\n"
+            "   if delta(smooth(mouse.DirectInputY))>10\n"
+            "      key.down=1\n"
+            "      else key.down=0\n"
+            "    else mouse.swallow = false\n"
+            "endif\n");
+        if (!p.error.empty())
+            std::cerr << "nested inline else parse: " << p.error << " line " << p.errorLine << "\n";
+        check(p.error.empty(), "nested inline else does not swallow the outer else");
+        auto* outer = p.statements.empty() ? nullptr : dynamic_cast<IfStmt*>(p.statements[0].get());
+        check(outer && outer->thenBody.size() == 5, "outer if keeps its four nested ifs");
+        check(outer && outer->elseBody.size() == 1, "outer else keeps its statement");
+        auto* last = outer && outer->thenBody.size() == 5
+                         ? dynamic_cast<IfStmt*>(outer->thenBody.back().get())
+                         : nullptr;
+        check(last && last->elseBody.size() == 1, "last inner if keeps its own else");
+    }
+    {
         DeviceBus bus;
         bus.dryRun = true;
         Vm vm;
@@ -495,21 +756,64 @@ int main() {
               "parse errors name what was expected");
     }
     {
-        // A broken line must not stop the good lines from running.
-        Lexer lexer("Key.Space = said(\"jump\")\n@@@\nKey.Enter = said(\"ok\")\n");
-        Parser parser(lexer.tokenize());
-        Program p = parser.parseAll();
-        check(p.statements.size() >= 1, "good statements survive a broken line");
-        DeviceBus bus;
-        bus.dryRun = true;
-        bus.keyboard().dryRun = true;
-        Vm vm;
-        vm.load(std::move(p));
-        bus.beginFrame();
-        bus.speech().injectRecognition("jump", 0, false);
-        vm.tick(bus);
-        bus.endFrame();
-        check(bus.keyboard().heldThisFrame().count("space") == 1, "script still runs after a parse warning");
+        Program p = parseAll("Key.A = (1\nKey.B = 2\n");
+        check(p.errors.size() == 1, "missing close paren reports one error");
+        check(p.statements.size() == 1, "valid line after missing close paren survives");
+        check(validateScript(p).size() == p.errors.size(), "recovery does not duplicate the error");
+    }
+    {
+        Program p = parseAll("Key.A =\nKey.B = 2\n");
+        check(!p.errors.empty(), "missing assignment value is an error");
+        check(p.statements.size() == 1, "valid line after missing value survives");
+        check(validateScript(p).size() == p.errors.size(), "missing value is not duplicated");
+    }
+    {
+        Program p = parseAll("said(\"jump\") =>\nKey.A = 1\n");
+        check(!p.errors.empty(), "missing arrow target is an error");
+        check(p.statements.size() == 1, "valid line after missing arrow target survives");
+        check(validateScript(p).size() == p.errors.size(), "missing arrow target is not duplicated");
+    }
+    {
+        Program p = parseAll("Key. = 1; Key.B = 2\n");
+        check(!p.errors.empty(), "bad statement before a semicolon is reported");
+        check(p.statements.size() == 1, "valid statement after a semicolon survives");
+    }
+    {
+        Program p = parseAll("Key.Enter = said(\"jump\")\n");
+        check(validateScript(p).empty(), "clean script has no validation errors");
+    }
+    {
+        Program p = parseAll("Key.A = 1\n"
+                             "                                                                                                  a\n"
+                             "Key.B = 2\n");
+        check(!p.errors.empty(), "stray bare name is a parse error");
+        if (!p.errors.empty()) {
+            check(p.errors.front().line == 2, "stray bare name error points at its line");
+            check(p.errors.front().column == 99, "stray bare name error points at its column");
+        }
+        check(!validateScript(p).empty(), "stray bare name rejects the whole script");
+    }
+    {
+        Program p = parseAll("Key. = KeepDown(Microphone.Said(\"\"), .10)\n");
+        check(!p.errors.empty(), "empty key name is a parse error");
+        if (!p.errors.empty())
+            check(p.errors.front().message.find("Key.") != std::string::npos,
+                  "empty key error names Key");
+        check(!validateScript(p).empty(), "empty key name rejects the whole script");
+    }
+    {
+        Program p = parseAll("Key. = KeepDown(Microphone.Said(\"\"), .10)\n"
+                             "Key. = KeepDown(Microphone.Said(\"\"), .10)\n");
+        check(p.errors.size() >= 2, "each bad key line is reported");
+        check(validateScript(p).size() == p.errors.size(), "empty key errors are not duplicated");
+    }
+    {
+        // Recovery keeps good statements available for error marks, but a
+        // script with any parse or name error must not be started.
+        Program p = parseAll("Key.Space = said(\"jump\")\n@@@\nKey.Enter = said(\"ok\")\n");
+        check(!p.errors.empty(), "broken line reports an error");
+        check(!p.statements.empty(), "checker still sees good statements");
+        check(!validateScript(p).empty(), "broken line rejects the whole script");
     }
     {
         Program p = parse(
@@ -534,6 +838,237 @@ int main() {
         check(sawKeepp, "KeeppDown is flagged as KeepDown typo");
         check(sawKeey, "Keey is flagged as Key typo");
         check(names.size() >= 3, "all three sabotaged names are reported");
+    }
+    {
+        Program p = parse("Key.Spce = true\n");
+        auto names = checkScriptNames(p);
+        check(!names.empty(), "unknown key name is reported");
+        check(!names.empty() && names.front().message.find("spce") != std::string::npos,
+              "unknown key error names Spce");
+        check(!validateScript(p).empty(), "unknown key name blocks the script");
+    }
+    {
+        Program p = parse("x = Key.Spce\n");
+        check(!checkScriptNames(p).empty(), "unknown key read is reported");
+    }
+    {
+        Program p = parse("Key.ctrl+Spce = true\n"
+                          "Key.ctrl+foo = true\n"
+                          "Press(Key.ctrl+Spce)\n");
+        check(checkScriptNames(p).size() >= 3, "unknown key in a chord is reported");
+        check(!validateScript(p).empty(), "unknown key chord blocks the script");
+    }
+    {
+        Program p = parse("Key.ctrl+t = true\n"
+                          "Key.ctrl+shift+t = true\n"
+                          "Key.A+mouse.leftbutton = true\n"
+                          "Key.Unicode0024 = true\n"
+                          "Key.Scan5B = true\n"
+                          "Press(Key.ctrl+t)\n"
+                          "Release(Key.ctrl+t)\n"
+                          "Swallow(Key.ctrl+t)\n");
+        check(checkScriptNames(p).empty(), "known key names and chords validate");
+    }
+    {
+        Program p = parse("Keyboard.RawInput = true\n"
+                          "Keyboard.RepeatFakeKeys = false\n"
+                          "Keyboard.RepeatMultipleFakeKeys = false\n"
+                          "Keyboard.RepeatRate = 10 Hz\n"
+                          "Keyboard.RepeatDelay = 0.4 seconds\n"
+                          "x = Keyboard.Count\n"
+                          "x = Keyboard.AnyKey\n"
+                          "x = Keyboard.ScanCode\n"
+                          "x = Keyboard.VK\n"
+                          "x = Keyboard.Row\n"
+                          "x = Keyboard2.Exists\n"
+                          "Key.RawInput = true\n");
+        check(checkScriptNames(p).empty(), "documented keyboard fields are not unknown keys");
+        check(validateScript(p).empty(), "documented keyboard fields do not block a script");
+    }
+    {
+        Program p = parse("Keyboard.ScanCode = 30\n"
+                          "Keyboard.VK = 65\n");
+        check(checkScriptNames(p).empty(), "ScanCode and VK can be assigned");
+        check(validateScript(p).empty(), "ScanCode and VK assignments do not block a script");
+    }
+    {
+        Program p = parse("Keyboard.Row = 1\n");
+        check(!checkScriptNames(p).empty(), "Keyboard.Row is rejected as an assignment target");
+        check(!validateScript(p).empty(), "assigning Keyboard.Row blocks the script");
+    }
+    {
+        Program p = parse("Keyboard.Count = 1\n");
+        check(!checkScriptNames(p).empty(), "Keyboard.Count is rejected as an assignment target");
+        check(!validateScript(p).empty(), "assigning Keyboard.Count blocks the script");
+    }
+    {
+        Program p = parse("debug = RemoveUnits(mouse.DirectInputX)\n"
+                          "debug = RemoveUnits(10 cm)\n");
+        check(p.error.empty(), "RemoveUnits parses in the documented mouse example");
+        check(checkScriptNames(p).empty(), "RemoveUnits is a known function");
+        DeviceBus bus;
+        bus.dryRun = true;
+        Vm vm;
+        vm.load(std::move(p));
+        bus.beginFrame();
+        vm.tick(bus);
+        bus.endFrame();
+        check(bus.get("debug").asNumber() == 10, "RemoveUnits keeps the numeric value");
+        check(bus.get("debug").unit.empty(), "RemoveUnits strips the unit");
+    }
+    {
+        Program p = parse("x = NotARealFunction(1)\n");
+        check(!checkScriptNames(p).empty(), "unknown function is reported");
+        check(!validateScript(p).empty(), "unknown function blocks the script");
+    }
+    {
+        Program p = parse("x = Keyboard.NotAProperty\n");
+        check(!checkScriptNames(p).empty(), "unknown keyboard property is reported");
+        check(!validateScript(p).empty(), "unknown keyboard property blocks the script");
+    }
+    {
+        // Object calls dispatch by builtin name; properties stay scoped to their object.
+        auto errors = [](const char* src) {
+            Program p = parse(src);
+            return p.error.empty() ? checkScriptNames(p) : std::vector<ParseError>{};
+        };
+        check(errors("x = Microphone.Abs(-1)\n").empty(), "mic object call dispatches a builtin");
+        check(errors("x = Speech.Sin(30)\n").empty(), "speech object call dispatches a builtin");
+        check(errors("x = Speech.Sam.Say(\"hi\")\n").empty(),
+              "call object path is not read");
+        check(!errors("x = Microphone.Text()\n").empty(), "property-only name is not callable");
+        check(!errors("x = Microphone.Enabled()\n").empty(), "non-builtin mic call is flagged");
+        check(errors("Microphone.Enabled = false\n").empty(), "Microphone.Enabled property is valid");
+        check(errors("Speech.Text = \"x\"\n").empty(), "Speech.Text property is valid");
+        check(!errors("Microphone.Text = \"x\"\n").empty(), "Microphone.Text property belongs to Speech");
+        check(!errors("Speech.Enabled = false\n").empty(), "Speech.Enabled property belongs to Microphone");
+        check(errors("x = Speech.Text\n").empty(), "Speech.Text read is valid");
+        check(!errors("x = Microphone.Text\n").empty(), "Microphone.Text read belongs to Speech");
+        check(!errors("x = Speech.Enabled\n").empty(), "Speech.Enabled read belongs to Microphone");
+        check(!errors("x = Microphone.Sahid\n").empty(), "mic property typo on a read is flagged");
+        check(!errors("x = Keey.Esc\n").empty(), "unknown device on a read is flagged");
+        check(errors("x = X_Input1.A\n").empty(), "underscored controller root is accepted");
+        check(!errors("x = Mo_use.LeftButton\n").empty(),
+              "underscore does not invent non-controller roots");
+        check(errors("x = speech.sam.text\n").empty(), "speech.sam.text read is valid");
+        check(errors("x = speech.mike.text\n").empty(), "speech.mike.text read is valid");
+        check(errors("speech.sam.text = \"hi\"\n").empty(), "speech.sam.text write is valid");
+        check(errors("speech.mike.text = \"hi\"\n").empty(), "speech.mike.text write is valid");
+        check(!errors("x = Speech.Sam\n").empty(), "voice name alone is not a property");
+        check(!errors("x = Speech.Sam.Txt\n").empty(), "voice text typo is flagged");
+        check(!errors("x = Microphone.Sam.Text\n").empty(), "voice text belongs to Speech");
+        check(errors("x = Microphone.Audio_Level\n").empty(), "underscored member read is valid");
+        check(errors("x = Keey.Sahid(\"x\")\n").size() == 1,
+              "unknown object call reports one error");
+    }
+    {
+        // The checker's names come from the Vm dispatch table itself.
+        check(builtins::find("keepdown") != nullptr, "dispatch table knows keepdown");
+        check(builtins::find("keeppdown") == nullptr, "dispatch table rejects typos");
+        bool sawKeepDown = false;
+        for (const auto& n : builtins::hintNames())
+            if (n == "KeepDown") sawKeepDown = true;
+        check(sawKeepDown, "hint names come from the dispatch table");
+        check(builtins::find("askedfor") && builtins::find("typeunicode") && builtins::find("arcsin"),
+              "alias spellings dispatch");
+        std::vector<std::string> keys;
+        bool duplicateKeys = false;
+        for (const auto& entry : builtins::entries()) {
+            if (std::find(keys.begin(), keys.end(), entry.name) != keys.end()) duplicateKeys = true;
+            keys.push_back(entry.name);
+        }
+        check(!duplicateKeys, "dispatch keys are unique");
+        check(builtins::find("toggle") && builtins::find("toggle")->assignmentOnly,
+              "toggle is an assignment-only registry entry");
+        bool sawToggleHint = false;
+        for (const auto& n : builtins::hintNames())
+            if (n == "Toggle") sawToggleHint = true;
+        check(sawToggleHint, "toggle is suggested from the registry");
+    }
+    {
+        // The editor highlighter builds its keyword list from the lexer.
+        const auto& keywords = Lexer::keywords();
+        auto hasKeyword = [&](const char* want) {
+            return std::find(keywords.begin(), keywords.end(), want) != keywords.end();
+        };
+        check(hasKeyword("elsif") && hasKeyword("xor") && hasKeyword("mod") && hasKeyword("downto") &&
+                  hasKeyword("step"),
+              "lexer exposes every keyword spelling");
+    }
+    {
+        // Paren-less statement syntax is driven by the registry, not a list.
+        const builtins::Entry* hidepie = builtins::find("hidepie");
+        const builtins::Entry* beep = builtins::find("beep");
+        const builtins::Entry* abs = builtins::find("abs");
+        check(hidepie && hidepie->parenlessArgs == 0, "registry marks zero-arg statements");
+        check(beep && beep->parenlessArgs == 1, "registry marks one-arg statements");
+        check(abs && abs->parenlessArgs == -1, "registry requires parentheses by default");
+        Program p = parse("hidepie\nBeep 440\nAddCode\nTimestamp\nChain \"calc\"\n");
+        if (!p.error.empty()) std::cerr << "paren-less parse: " << p.error << " line " << p.errorLine << "\n";
+        check(p.error.empty(), "parse paren-less command statements");
+        const char* wantName[] = {"hidepie", "beep", "addcode", "timestamp", "chain"};
+        const size_t wantArgs[] = {0, 1, 0, 0, 1};
+        check(p.statements.size() == 5, "one statement per paren-less command");
+        for (size_t i = 0; i < p.statements.size() && i < 5; ++i) {
+            auto* es = dynamic_cast<const ExprStmt*>(p.statements[i].get());
+            auto* call = es ? dynamic_cast<const CallExpr*>(es->expr.get()) : nullptr;
+            if (!call) {
+                check(false, "paren-less command parses as a call");
+                continue;
+            }
+            check(call->name == wantName[i], "paren-less command keeps its name");
+            check(call->args.size() == wantArgs[i], "paren-less command uses the registry arity");
+        }
+    }
+    {
+        // Device roots and microphone members come from the device tables too.
+        check(deviceRoots::isRoot("xinput2"), "indexed controller root is registered");
+        check(deviceRoots::isRoot("keyboard3"), "indexed bus root is registered");
+        check(!deviceRoots::isRoot("xinputz"), "unknown device root is rejected");
+        auto hasName = [](const std::vector<std::string>& names, const char* want) {
+            return std::find(names.begin(), names.end(), want) != names.end();
+        };
+        check(hasName(deviceRoots::hintNames(), "Joystick"), "controller hints come from the device table");
+        check(hasName(deviceRoots::hintNames(), "P5"), "bus hints come from the device table");
+        check(hasName(SpeechDevice::memberNames("microphone"), "CompletePhrase"),
+              "microphone hints come from the speech table");
+        check(hasName(SpeechDevice::memberNames("speech"), "Text"), "speech.text is offered for Speech");
+        check(!hasName(SpeechDevice::memberNames("microphone"), "Text"), "speech.text is not a microphone member");
+        check(!hasName(SpeechDevice::memberNames("speech"), "Enabled"), "Enabled is not a Speech member");
+        DeviceBus bus;
+        bus.dryRun = true;
+        check(bus.get("microphone.completephrase").kind == ValueKind::String, "microphone members dispatch");
+        bus.set("var.probe", Value::number(3), false);
+        check(bus.get("var.probe").asNumber() == 3, "bus root dispatch still works");
+        check(bus.get("XInput1.Joy1X").kind == ValueKind::Number, "controller root dispatch still works");
+        check(bus.get("X_Input1.Joy1X").kind == ValueKind::Number,
+              "underscored controller root dispatches");
+        check(deviceRoots::isRoot("mouse2") && !deviceRoots::isRoot("mouse2x"),
+              "indexed roots require a numeric suffix");
+        check(deviceRoots::isRoot("x_input1") && !deviceRoots::isRoot("mo_use"),
+              "only controller roots ignore underscores");
+        std::vector<std::string> roots;
+        bool duplicateRoots = false;
+        for (const auto& entry : deviceRoots::entries()) {
+            if (std::find(roots.begin(), roots.end(), entry.name) != roots.end()) duplicateRoots = true;
+            roots.push_back(entry.name);
+        }
+        check(!duplicateRoots, "device root keys are unique");
+        DeviceBus readOnlyBus;
+        readOnlyBus.dryRun = true;
+        readOnlyBus.set("mouse2.leftbutton", Value::boolean(true), true);
+        check(!readOnlyBus.warnings().empty() &&
+                  readOnlyBus.warnings().back() == "Individual mice (mouse2) are read-only.",
+              "indexed mouse assignment keeps the old read-only warning");
+        check(DeviceBus::isGlobal("debug") && DeviceBus::isGlobal("starting"),
+              "bus globals are exposed");
+        check(checkScriptNames(parse("debug = 1\nstarting = true\n")).empty(),
+              "bus globals pass the checker");
+        auto startTypo = checkScriptNames(parse("Startng = true\n"));
+        check(!startTypo.empty() && startTypo[0].message.find("Starting") != std::string::npos,
+              "starting is suggested from the bus globals");
+        check(checkScriptNames(parse("toggle(Key.ctrl) = true\n")).empty(),
+              "toggle is a known assignment target");
     }
     {
         Program p = parse("if said(\"walk\") error see me\nw=1\nendif\n");
@@ -667,14 +1202,20 @@ int main() {
         check(bus.speech().said("walk", 2), "walk works while awake");
         bus.beginFrame();
         bus.speech().injectRecognition("go to sleep", 0, false);
-        check(bus.speech().sleeping(), "go to sleep enters sleep");
+        check(!bus.speech().sleeping(), "low-confidence sleep phrase is ignored");
+        bus.speech().injectRecognition("go to sleep", 1, true);
+        check(!bus.speech().sleeping(), "partial sleep guess is ignored");
+        bus.speech().injectRecognition("go to sleep", 1, false);
+        check(bus.speech().sleeping(), "high-confidence go to sleep enters sleep");
         check(!bus.speech().said("walk", 2), "script commands ignored while sleeping");
         bus.beginFrame();
         bus.speech().injectRecognition("walk", 0, false);
         check(!bus.speech().said("walk", 2), "walk still ignored while sleeping");
         bus.beginFrame();
         bus.speech().injectRecognition("wake up", 0, false);
-        check(!bus.speech().sleeping(), "wake up leaves sleep");
+        check(bus.speech().sleeping(), "low-confidence wake phrase is ignored");
+        bus.speech().injectRecognition("wake up", 1, false);
+        check(!bus.speech().sleeping(), "high-confidence wake up leaves sleep");
         bus.beginFrame();
         bus.speech().injectRecognition("walk", 0, false);
         check(bus.speech().said("walk", 2), "walk works after wake up");
@@ -685,6 +1226,31 @@ int main() {
         bus.beginFrame();
         bus.speech().injectRecognition("walk", 0, false);
         check(bus.speech().said("walk", 2), "commands still work with sleep disabled");
+    }
+    {
+        DeviceBus bus;
+        bus.dryRun = true;
+        auto& speech = bus.speech();
+        speech.setSleepWakeEnabled(true);
+        speech.setSleepPhrase("  Night   Night  ");
+        speech.setWakePhrase("good morning");
+        check(speech.sleepPhrase() == "night night", "custom sleep phrase is normalized");
+        check(speech.wakePhrase() == "good morning", "custom wake phrase is stored");
+        check(speech.isSleepWakePhrase("night night") && speech.isSleepWakePhrase("good morning"),
+              "custom phrases are recognized as built-ins");
+        bus.beginFrame();
+        speech.injectRecognition("go to sleep", 1, false);
+        check(!speech.sleeping(), "old sleep phrase is ignored after customization");
+        speech.injectRecognition("night night", 1, false);
+        check(speech.sleeping(), "custom sleep phrase enters sleep");
+        bus.beginFrame();
+        speech.injectRecognition("wake up", 1, false);
+        check(speech.sleeping(), "old wake phrase is ignored after customization");
+        speech.injectRecognition("good morning", 1, false);
+        check(!speech.sleeping(), "custom wake phrase leaves sleep");
+        speech.setSleepPhrase("  ");
+        check(speech.sleepPhrase() == SpeechDevice::kDefaultSleepPhrase,
+              "empty sleep phrase restores the default");
     }
     {
         Program p = parse("if said(\"left\") then\n  var.speed = [-3, 0]\nend if\n"
@@ -862,6 +1428,61 @@ int main() {
         bus.endFrame();
         check(!vm.hasError(), "Kalman does not abort the script");
         check(bus.get("mouse.cursorpos").kind == ValueKind::Vector, "mouse.CursorPos is a vector");
+    }
+    {
+        struct Alias {
+            const char* name;
+            unsigned short vk;
+            const char* message;
+        };
+        const Alias aliases[] = {
+            {"start", VK_LWIN, "Start maps to VK_LWIN"},
+            {"add", VK_ADD, "Add maps to VK_ADD"},
+            {"numblock", VK_NUMLOCK, "NumBlock maps to VK_NUMLOCK"},
+            {"forwardslash", VK_OEM_2, "Forwardslash maps to VK_OEM_2"},
+            {"greaterthan", VK_OEM_PERIOD, "GreaterThan maps to VK_OEM_PERIOD"},
+            {"lessthan", VK_OEM_COMMA, "LessThan maps to VK_OEM_COMMA"},
+        };
+        KeyboardDevice keys;
+        keys.dryRun = true;
+        for (const Alias& alias : aliases) {
+            keys.swallow(alias.name, true);
+            check(keys.isSwallowedVk(alias.vk), alias.message);
+            keys.swallow(alias.name, false);
+        }
+
+        std::string script;
+        for (const Alias& alias : aliases) script += "Key." + std::string(alias.name) + " = true\n";
+        Program p = parse(script);
+        if (!p.error.empty())
+            std::cerr << "key alias parse: " << p.error << " line " << p.errorLine << "\n";
+        check(p.error.empty(), "parse new key aliases");
+        DeviceBus bus;
+        bus.dryRun = true;
+        Vm vm;
+        vm.load(std::move(p));
+        bus.beginFrame();
+        vm.tick(bus);
+        bus.endFrame();
+        const auto& held = bus.keyboard().heldThisFrame();
+        bool allHeld = true;
+        for (const Alias& alias : aliases) allHeld = allHeld && held.count(alias.name);
+        check(allHeld, "new key aliases are held, not ignored");
+    }
+    {
+        KeyboardDevice keys;
+        keys.dryRun = true;
+        check(!keys.get("rawinput").isTruthy(), "RawInput starts disabled");
+        keys.setProperty("rawinput", Value::boolean(true));
+        check(keys.get("rawinput").isTruthy(), "RawInput can be enabled and read back");
+        keys.setProperty("repeatrate", Value::number(12));
+        check(keys.get("repeatrate").asNumber() == 12, "RepeatRate is stored");
+        keys.setProperty("repeatdelay", Value::number(0.75));
+        check(keys.get("repeatdelay").asNumber() == 0.75, "RepeatDelay is stored");
+        keys.setProperty("scancode", Value::number(0x1E));
+        keys.setProperty("vk", Value::number('A'));
+        keys.setProperty("row", Value::number(3));
+        check(keys.get("row").asNumber() == -1, "Row ignores writes and reports no key");
     }
     {
         Program p = parse("Key.ctrl+t = KeepDown(Microphone.Said(\"transform\"), .15)\n"

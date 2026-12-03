@@ -605,6 +605,11 @@ struct MidiDevice::Impl {
 MidiDevice::MidiDevice() : impl_(new Impl) {}
 MidiDevice::~MidiDevice() { delete impl_; }
 
+const std::vector<DeviceRootName>& MidiDevice::rootNames() {
+    static const std::vector<DeviceRootName> names = {{"midi", "Midi", true}};
+    return names;
+}
+
 bool MidiDevice::handles(const std::string& root) const {
     std::string r = lower(root);
     return r == "midi" || (startsWith(r, "midi") && r.size() > 4 && std::isdigit(static_cast<unsigned char>(r[4])));

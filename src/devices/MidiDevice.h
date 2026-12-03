@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DeviceRoots.h"
 #include "lang/Value.h"
 
 #include <string>
@@ -13,6 +14,8 @@ public:
     MidiDevice& operator=(const MidiDevice&) = delete;
 
     bool dryRun = false;
+
+    static const std::vector<DeviceRootName>& rootNames();
 
     bool handles(const std::string& root) const;
     Value get(const std::string& root, const std::string& rest);

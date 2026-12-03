@@ -49,6 +49,7 @@ private slots:
     void openMicrophoneSetup();
     void openSpeechSettings();
     void toggleSleepWake();
+    void customizeSleepWakeWords();
     void onThemeChosen(QAction* action);
 
 private:

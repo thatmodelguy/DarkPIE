@@ -14,7 +14,10 @@
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QFormLayout>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -62,6 +65,18 @@ bool launchSpeechWizard(const QString& mode) {
         launchDetached(QStringLiteral("rundll32.exe"), {dll + QStringLiteral(",RunWizard"), mode}))
         return true;
     return false;
+}
+
+QString sleepWakeTooltip(const QString& sleep, const QString& wake) {
+    return QStringLiteral("Say \"%1\" to pause script voice commands. Say \"%2\" to resume. "
+                          "The microphone keeps listening for the wake phrase.")
+        .arg(sleep, wake);
+}
+
+bool hasErrorAt(const std::vector<ParseError>& errors, int line, int column) {
+    return std::any_of(errors.begin(), errors.end(), [=](const ParseError& err) {
+        return err.line == line && err.column == column;
+    });
 }
 }
 
@@ -272,8 +287,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* speechMenu = menuBar()->addMenu(QStringLiteral("S&peech"));
     sleepWakeAct_ = speechMenu->addAction(QStringLiteral("&Sleep / Wake Commands"));
     sleepWakeAct_->setCheckable(true);
-    sleepWakeAct_->setToolTip(QStringLiteral("Say \"go to sleep\" to pause script voice commands. Say \"wake up\" to resume. The microphone stays listening for wake up."));
+    sleepWakeAct_->setToolTip(QStringLiteral("Pause or resume script voice commands with your sleep and wake phrases."));
     connect(sleepWakeAct_, &QAction::toggled, this, &MainWindow::toggleSleepWake);
+    speechMenu->addAction(QStringLiteral("&Change Sleep / Wake Words..."), this,
+                          &MainWindow::customizeSleepWakeWords);
     speechMenu->addSeparator();
     speechMenu->addAction(QStringLiteral("&Train Speech Recognition..."), this, &MainWindow::openSpeechTraining);
     speechMenu->addAction(QStringLiteral("Set Up &Microphone..."), this, &MainWindow::openMicrophoneSetup);
@@ -327,12 +344,23 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             engine_.bus().speech().setCaptureVolumePercent(value);
             QSettings().setValue(QStringLiteral("micVolumePercent"), value);
         });
-        engine_.bus().speech().setMicrophoneId(settings.value(QStringLiteral("microphoneId")).toString().toStdString());
+        auto& speech = engine_.bus().speech();
+        speech.setMicrophoneId(settings.value(QStringLiteral("microphoneId")).toString().toStdString());
+        speech.setSleepPhrase(settings.value(QStringLiteral("sleepWakeSleepPhrase"),
+                                             QString::fromUtf8(SpeechDevice::kDefaultSleepPhrase))
+                                  .toString()
+                                  .toStdString());
+        speech.setWakePhrase(settings.value(QStringLiteral("sleepWakeWakePhrase"),
+                                            QString::fromUtf8(SpeechDevice::kDefaultWakePhrase))
+                                 .toString()
+                                 .toStdString());
         const bool sleepWake = settings.value(QStringLiteral("sleepWakeEnabled"), true).toBool();
-        engine_.bus().speech().setSleepWakeEnabled(sleepWake);
+        speech.setSleepWakeEnabled(sleepWake);
         if (sleepWakeAct_) {
             QSignalBlocker block(sleepWakeAct_);
             sleepWakeAct_->setChecked(sleepWake);
+            sleepWakeAct_->setToolTip(sleepWakeTooltip(QString::fromStdString(speech.sleepPhrase()),
+                                                       QString::fromStdString(speech.wakePhrase())));
         }
     }
     rebuildMicrophoneMenu();
@@ -495,23 +523,24 @@ void MainWindow::runScript() {
     debug_->clear();
     ed->clearErrors();
     const QString source = ed->toPlainText();
-    // Mark problems the same way Check for Errors does, then still start the script.
+    // Mark problems the same way Check for Errors does. The engine refuses to
+    // start when any parse or name error remains.
     Lexer lexer(source.toStdString());
     auto tokens = lexer.tokenize();
+    Parser parser(tokens);
+    Program program = parser.parseAll();
+    const auto errors = validateScript(program);
     QList<ScriptErrorMark> marks;
     for (const auto& t : tokens) {
-        if (t.kind == TokenKind::Unknown) {
+        if (t.kind == TokenKind::Unknown && !hasErrorAt(errors, t.line, t.column)) {
             marks.push_back({t.line, t.column, std::max(1, static_cast<int>(t.text.size()))});
         }
     }
-    Parser parser(tokens);
-    Program program = parser.parseAll();
-    for (const auto& err : program.errors)
-        marks.push_back({err.line, err.column, std::max(1, err.length)});
-    for (const auto& err : checkScriptNames(program))
+    for (const auto& err : errors)
         marks.push_back({err.line, err.column, std::max(1, err.length)});
     if (!marks.isEmpty()) ed->setErrorMarks(marks);
-    engine_.run(source);
+    const bool started = engine_.run(source);
+    if (!started && statusLabel_) statusLabel_->setText(QStringLiteral("Not started · fix script errors"));
     updateRunningUi();
 }
 
@@ -792,25 +821,20 @@ void MainWindow::checkScript() {
     const QString source = ed->toPlainText();
     Lexer lexer(source.toStdString());
     auto tokens = lexer.tokenize();
+    Parser parser(tokens);
+    Program program = parser.parseAll();
+    const auto errors = validateScript(program);
     QList<ScriptErrorMark> marks;
     QStringList report;
     for (const auto& t : tokens) {
-        if (t.kind == TokenKind::Unknown) {
+        if (t.kind == TokenKind::Unknown && !hasErrorAt(errors, t.line, t.column)) {
             marks.push_back({t.line, t.column, std::max(1, static_cast<int>(t.text.size()))});
             report << QStringLiteral("Line %1: unexpected character '%2'")
                         .arg(t.line)
                         .arg(QString::fromStdString(t.text));
         }
     }
-    Parser parser(std::move(tokens));
-    Program program = parser.parseAll();
-    for (const auto& err : program.errors) {
-        marks.push_back({err.line, err.column, std::max(1, err.length)});
-        report << QStringLiteral("Line %1: %2")
-                    .arg(err.line)
-                    .arg(QString::fromStdString(err.message));
-    }
-    for (const auto& err : checkScriptNames(program)) {
+    for (const auto& err : errors) {
         marks.push_back({err.line, err.column, std::max(1, err.length)});
         report << QStringLiteral("Line %1: %2")
                     .arg(err.line)
@@ -832,17 +856,92 @@ void MainWindow::checkScript() {
                                   .arg(report.size()));
     QMessageBox::warning(this, QStringLiteral("Check for Errors"),
                          QStringLiteral("%1 error(s) found. The caret is on the first one.\n\n"
-                                        "You can still press Run — good lines will still work.\n\n%2")
+                                        "Fix these errors before running the script.\n\n%2")
                              .arg(report.size())
                              .arg(report.join(QLatin1Char('\n'))));
 }
 
 void MainWindow::toggleSleepWake() {
     const bool on = sleepWakeAct_ && sleepWakeAct_->isChecked();
-    engine_.bus().speech().setSleepWakeEnabled(on);
+    auto& speech = engine_.bus().speech();
+    speech.setSleepWakeEnabled(on);
     QSettings().setValue(QStringLiteral("sleepWakeEnabled"), on);
-    debug_->appendPlainText(on ? QStringLiteral("Sleep / wake commands enabled. Say \"go to sleep\" or \"wake up\".")
-                               : QStringLiteral("Sleep / wake commands disabled."));
+    const QString sleep = QString::fromStdString(speech.sleepPhrase());
+    const QString wake = QString::fromStdString(speech.wakePhrase());
+    if (sleepWakeAct_) sleepWakeAct_->setToolTip(sleepWakeTooltip(sleep, wake));
+    debug_->appendPlainText(
+        on ? QStringLiteral("Sleep / wake commands enabled. Say \"%1\" to sleep or \"%2\" to wake.")
+                 .arg(sleep, wake)
+           : QStringLiteral("Sleep / wake commands disabled."));
+    if (engine_.isRunning()) {
+        auto* ed = currentEditor();
+        if (ed) engine_.run(ed->toPlainText());
+    }
+    updateRunningUi();
+}
+
+void MainWindow::customizeSleepWakeWords() {
+    auto& speech = engine_.bus().speech();
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Sleep / Wake Words"));
+
+    auto* form = new QFormLayout(&dialog);
+    auto* sleepEdit = new QLineEdit(QString::fromStdString(speech.sleepPhrase()), &dialog);
+    auto* wakeEdit = new QLineEdit(QString::fromStdString(speech.wakePhrase()), &dialog);
+    sleepEdit->setPlaceholderText(QString::fromUtf8(SpeechDevice::kDefaultSleepPhrase));
+    wakeEdit->setPlaceholderText(QString::fromUtf8(SpeechDevice::kDefaultWakePhrase));
+    sleepEdit->setMinimumWidth(360);
+    wakeEdit->setMinimumWidth(360);
+    form->addRow(QStringLiteral("&Sleep phrase:"), sleepEdit);
+    form->addRow(QStringLiteral("&Wake phrase:"), wakeEdit);
+
+    auto* hint = new QLabel(
+        QStringLiteral("Both phrases must be different, and neither may be the beginning of the other. "
+                       "They are recognized only after you finish speaking, at high confidence."),
+        &dialog);
+    hint->setWordWrap(true);
+    form->addRow(hint);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const QString sleep = sleepEdit->text().trimmed();
+        const QString wake = wakeEdit->text().trimmed();
+        if (sleep.isEmpty() || wake.isEmpty()) {
+            QMessageBox::warning(&dialog, QStringLiteral("Sleep / Wake Words"),
+                                 QStringLiteral("Enter both a sleep phrase and a wake phrase."));
+            return;
+        }
+        const QStringList sleepWords =
+            sleep.simplified().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QStringList wakeWords =
+            wake.simplified().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        auto startsWith = [](const QStringList& a, const QStringList& b) {
+            return a.size() <= b.size() && std::equal(a.begin(), a.end(), b.begin());
+        };
+        if (startsWith(sleepWords, wakeWords) || startsWith(wakeWords, sleepWords)) {
+            QMessageBox::warning(
+                &dialog, QStringLiteral("Sleep / Wake Words"),
+                QStringLiteral("Use two phrases where neither is the beginning of the other. "
+                               "Otherwise the shorter phrase would replace the longer one."));
+            return;
+        }
+        dialog.accept();
+    });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    speech.setSleepPhrase(sleepEdit->text().trimmed().toStdString());
+    speech.setWakePhrase(wakeEdit->text().trimmed().toStdString());
+    const QString sleep = QString::fromStdString(speech.sleepPhrase());
+    const QString wake = QString::fromStdString(speech.wakePhrase());
+    QSettings settings;
+    settings.setValue(QStringLiteral("sleepWakeSleepPhrase"), sleep);
+    settings.setValue(QStringLiteral("sleepWakeWakePhrase"), wake);
+    if (sleepWakeAct_) sleepWakeAct_->setToolTip(sleepWakeTooltip(sleep, wake));
+    debug_->appendPlainText(
+        QStringLiteral("Sleep / wake words changed. Say \"%1\" to sleep or \"%2\" to wake.")
+            .arg(sleep, wake));
     if (engine_.isRunning()) {
         auto* ed = currentEditor();
         if (ed) engine_.run(ed->toPlainText());

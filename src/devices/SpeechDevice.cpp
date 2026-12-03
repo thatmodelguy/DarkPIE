@@ -372,7 +372,7 @@ std::vector<MicrophoneInfo> SpeechDevice::listMicrophones() {
     return out;
 }
 
-std::string SpeechDevice::normalize(std::string s) const {
+std::string SpeechDevice::normalize(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     std::string out;
     bool space = false;
@@ -502,9 +502,11 @@ bool SpeechDevice::start(const std::vector<std::string>& phrases, std::string& e
     wokeUp_ = false;
     std::vector<std::string> listen = phrases;
     if (sleepWakeEnabled_) {
-        listen.push_back("go to sleep");
-        listen.push_back("wake up");
-        listen.push_back("wakeup");
+        listen.push_back(sleepPhrase_);
+        listen.push_back(wakePhrase_);
+        // Keep the original no-space spelling working when the default wake
+        // phrase is in use. A custom phrase is listened for exactly as entered.
+        if (wakePhrase_ == kDefaultWakePhrase) listen.push_back("wakeup");
     }
     rebuildCommands(listen);
     // Every command is an alternative of one top-level rule, so each spoken
@@ -917,6 +919,7 @@ void SpeechDevice::injectRecognition(const std::string& phrase, int sapiConfiden
         partialPhrase = key;
     } else {
         pulses_[key] = sapiConfidence;
+        finals_[key] = sapiConfidence;
         completePhrase = key;
         lastRecognized = key;
     }
@@ -931,6 +934,36 @@ void SpeechDevice::setSleepWakeEnabled(bool enabled) {
         wokeUp_ = false;
         wentToSleep_ = false;
     }
+}
+
+void SpeechDevice::setSleepPhrase(std::string phrase) {
+    phrase = normalize(std::move(phrase));
+    if (phrase.empty()) phrase = kDefaultSleepPhrase;
+    std::lock_guard lock(mu_);
+    sleepPhrase_ = std::move(phrase);
+}
+
+void SpeechDevice::setWakePhrase(std::string phrase) {
+    phrase = normalize(std::move(phrase));
+    if (phrase.empty()) phrase = kDefaultWakePhrase;
+    std::lock_guard lock(mu_);
+    wakePhrase_ = std::move(phrase);
+}
+
+std::string SpeechDevice::sleepPhrase() const {
+    std::lock_guard lock(mu_);
+    return sleepPhrase_;
+}
+
+std::string SpeechDevice::wakePhrase() const {
+    std::lock_guard lock(mu_);
+    return wakePhrase_;
+}
+
+bool SpeechDevice::isSleepWakePhrase(const std::string& phrase) const {
+    std::lock_guard lock(mu_);
+    return phraseContains(phrase, sleepPhrase_) || phraseContains(phrase, wakePhrase_) ||
+           (wakePhrase_ == kDefaultWakePhrase && phraseContains(phrase, "wakeup"));
 }
 
 bool SpeechDevice::sleeping() const {
@@ -954,22 +987,26 @@ bool SpeechDevice::consumeWokeUp() {
 
 std::string SpeechDevice::status() const {
     std::lock_guard lock(mu_);
-    if (sleepWakeEnabled_ && asleep_) return status_ + " (sleeping — say wake up)";
+    if (sleepWakeEnabled_ && asleep_) return status_ + " (sleeping — say " + wakePhrase_ + ")";
     return status_;
 }
 
 bool SpeechDevice::heardSleepCommandLocked() const {
-    for (const auto& [heard, _] : pulses_) {
-        std::string f = foldPhrase(heard);
-        if (f == "go to sleep" || phraseContains(heard, "go to sleep")) return true;
+    // Sleep/wake are built-ins, not said() calls, so they have no script
+    // confidence argument. Treat them like GlovePIE level 6: a completed
+    // result at high confidence, never a partial guess.
+    for (const auto& [heard, confidence] : finals_) {
+        if (confidence < SP_HIGH_CONFIDENCE) continue;
+        if (phraseContains(heard, sleepPhrase_)) return true;
     }
     return false;
 }
 
 bool SpeechDevice::heardWakeCommandLocked() const {
-    for (const auto& [heard, _] : pulses_) {
-        std::string f = foldPhrase(heard);
-        if (f == "wake up" || f == "wakeup" || phraseContains(heard, "wake up")) return true;
+    for (const auto& [heard, confidence] : finals_) {
+        if (confidence < SP_HIGH_CONFIDENCE) continue;
+        if (phraseContains(heard, wakePhrase_)) return true;
+        if (wakePhrase_ == kDefaultWakePhrase && phraseContains(heard, "wakeup")) return true;
     }
     return false;
 }
@@ -982,14 +1019,14 @@ void SpeechDevice::applySleepWake() {
         if (wake) {
             asleep_ = false;
             wokeUp_ = true;
-            lastRecognized = "wake up";
+            lastRecognized = wakePhrase_;
         }
         return;
     }
     if (sleep && !wake) {
         asleep_ = true;
         wentToSleep_ = true;
-        lastRecognized = "go to sleep";
+        lastRecognized = sleepPhrase_;
     }
 }
 
@@ -1031,40 +1068,93 @@ void SpeechDevice::setSpeechText(const std::string& text) {
     say(text);
 }
 
-Value SpeechDevice::getProperty(const std::string& object, const std::string& name) {
-    std::string obj = normalize(object);
+// Every member a script may name, with the code that serves it. getProperty and
+// setProperty dispatch through this table, and the script checker hints from it.
+const std::vector<SpeechDevice::Member>& SpeechDevice::members() {
+    auto enabledGet = [](SpeechDevice& dev) { return Value::boolean(dev.microphoneEnabled); };
+    auto enabledSet = [](SpeechDevice& dev, const Value& value) { dev.microphoneEnabled = value.isTruthy(); };
+    auto completeGet = [](SpeechDevice& dev) { return Value::string(dev.completePhrase); };
+    auto partialGet = [](SpeechDevice& dev) { return Value::string(dev.partialPhrase); };
+    auto inPhraseGet = [](SpeechDevice& dev) { return Value::boolean(dev.inPhrase); };
+    auto inSoundGet = [](SpeechDevice& dev) { return Value::boolean(dev.inSound); };
+    auto pushGet = [](SpeechDevice& dev) { return Value::boolean(dev.pushToNotTalk); };
+    auto pushSet = [](SpeechDevice& dev, const Value& value) { dev.pushToNotTalk = value.isTruthy(); };
+    auto quietGet = [](SpeechDevice&) { return Value::boolean(false); };
+    auto textGet = [](SpeechDevice& dev) { return Value::string(dev.lastSpeechText_); };
+    auto textSet = [](SpeechDevice& dev, const Value& value) { dev.setSpeechText(value.asString()); };
+
+    static const std::vector<Member> table = {
+        {"said", "Said", false, {}, {}},
+        {"askedfor", "AskedFor", false, {}, {}},
+        {"say", "Say", false, {}, {}},
+        {"completephrase", "CompletePhrase", false, completeGet, {}},
+        {"partialphrase", "PartialPhrase", false, partialGet, {}},
+        {"enabled", "Enabled", false, enabledGet, enabledSet},
+        {"inphrase", "InPhrase", false, inPhraseGet, {}},
+        {"insound", "InSound", false, inSoundGet, {}},
+        {"confidence", "Confidence", false, {}, {}},
+        {"audiolevel", "AudioLevel", false, [](SpeechDevice&) { return Value::number(0); }, {}},
+        {"pushtotalk", "PushToTalk", false, {}, {}},
+        {"pushtonottalk", "PushToNotTalk", false, pushGet, pushSet},
+        {"heardnoise", "HeardNoise", false, quietGet, {}},
+        {"nosignal", "NoSignal", false, {}, {}},
+        {"tooloud", "TooLoud", false, quietGet, {}},
+        {"tooquiet", "TooQuiet", false, quietGet, {}},
+        {"toofast", "TooFast", false, quietGet, {}},
+        {"tooslow", "TooSlow", false, quietGet, {}},
+        {"text", "Text", true, textGet, textSet},
+    };
+    return table;
+}
+
+bool SpeechDevice::isObject(const std::string& object) {
+    const std::string o = normalize(object);
+    return o == "microphone" || o == "speech";
+}
+
+const std::vector<std::string>& SpeechDevice::memberNames(const std::string& object) {
+    auto collect = [](bool speech) {
+        std::vector<std::string> out;
+        for (const auto& member : members())
+            if (member.speechOnly == speech) out.push_back(member.display);
+        return out;
+    };
+    static const std::vector<std::string> microphoneNames = collect(false);
+    static const std::vector<std::string> speechNames = collect(true);
+    return normalize(object) == "speech" ? speechNames : microphoneNames;
+}
+
+bool SpeechDevice::isMember(const std::string& object, const std::string& name) {
+    const bool speech = normalize(object) == "speech";
     std::string n = normalize(name);
     n.erase(std::remove(n.begin(), n.end(), '_'), n.end());
-    if (obj == "microphone") {
-        if (n == "enabled") return Value::boolean(microphoneEnabled);
-        if (n == "completephrase") return Value::string(completePhrase);
-        if (n == "partialphrase") return Value::string(partialPhrase);
-        if (n == "audiolevel") return Value::number(0);
-        if (n == "inphrase") return Value::boolean(inPhrase);
-        if (n == "insound") return Value::boolean(inSound);
-        if (n == "pushtonottalk") return Value::boolean(pushToNotTalk);
-        if (n == "toofast" || n == "tooslow" || n == "tooloud" || n == "tooquiet" || n == "heardnoise")
-            return Value::boolean(false);
+    for (const auto& member : members())
+        if (speech == member.speechOnly && n == member.name) return true;
+    return speech && n.size() > 5 && n.compare(n.size() - 5, 5, ".text") == 0;
+}
+
+Value SpeechDevice::getProperty(const std::string& object, const std::string& name) {
+    const bool speech = normalize(object) == "speech";
+    std::string n = normalize(name);
+    n.erase(std::remove(n.begin(), n.end(), '_'), n.end());
+    for (const auto& member : members()) {
+        if (speech != member.speechOnly || n != member.name) continue;
+        return member.get ? member.get(*this) : Value::null();
     }
-    if (obj == "speech") {
-        if (n == "text" || n.size() > 5 && n.substr(n.size() - 5) == ".text") return Value::string(lastSpeechText_);
-    }
+    // Any "<something>.text" on Speech still reads the last spoken text.
+    if (speech && n.size() > 5 && n.compare(n.size() - 5, 5, ".text") == 0)
+        return Value::string(lastSpeechText_);
     return Value::null();
 }
 
 void SpeechDevice::setProperty(const std::string& object, const std::string& name, const Value& value) {
-    std::string obj = normalize(object);
+    const bool speech = normalize(object) == "speech";
     std::string n = normalize(name);
     n.erase(std::remove(n.begin(), n.end(), '_'), n.end());
-    if (obj == "microphone" && n == "enabled") {
-        microphoneEnabled = value.isTruthy();
+    for (const auto& member : members()) {
+        if (speech != member.speechOnly || n != member.name) continue;
+        if (member.set) member.set(*this, value);
         return;
     }
-    if (obj == "microphone" && n == "pushtonottalk") {
-        pushToNotTalk = value.isTruthy();
-        return;
-    }
-    if (obj == "speech" && (n == "text" || n.size() > 5 && n.substr(n.size() - 5) == ".text")) {
-        setSpeechText(value.asString());
-    }
+    if (speech && n.size() > 5 && n.compare(n.size() - 5, 5, ".text") == 0) setSpeechText(value.asString());
 }

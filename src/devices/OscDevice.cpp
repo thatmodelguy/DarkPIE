@@ -168,6 +168,11 @@ struct OscDevice::Impl {
 OscDevice::OscDevice() : impl_(new Impl) {}
 OscDevice::~OscDevice() { delete impl_; }
 
+const std::vector<DeviceRootName>& OscDevice::rootNames() {
+    static const std::vector<DeviceRootName> names = {{"osc", "OSC", true}};
+    return names;
+}
+
 bool OscDevice::handles(const std::string& root) const { return oscIndex(lower(root)) > 0; }
 
 Value OscDevice::get(const std::string& root, const std::string& rest) {

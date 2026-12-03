@@ -1,5 +1,8 @@
 #include "Parser.h"
 
+#include "Builtins.h"
+
+#include <algorithm>
 #include <cmath>
 
 Parser::Parser(std::vector<Token> tokens) : tokens_(std::move(tokens)) {}
@@ -34,14 +37,18 @@ Token Parser::consume() {
     return t;
 }
 
+void Parser::failAt(const std::string& msg, int line, int column, int length) {
+    errors_.push_back({line, column, std::max(1, length), msg});
+    if (error_.empty()) {
+        error_ = msg;
+        errorLine_ = line;
+    }
+}
+
 void Parser::fail(const std::string& msg) {
     const Token& t = peek();
     const int len = t.text.empty() ? 1 : static_cast<int>(t.text.size());
-    errors_.push_back({t.line, t.column, len, msg});
-    if (error_.empty()) {
-        error_ = msg;
-        errorLine_ = t.line;
-    }
+    failAt(msg, t.line, t.column, len);
 }
 
 void Parser::expect(TokenKind k, const char* name) {
@@ -49,10 +56,13 @@ void Parser::expect(TokenKind k, const char* name) {
     fail(std::string(name) + " expected (instead of " + tokenDisplay(peek()) + ")");
 }
 
-void Parser::synchronize() {
-    if (check(TokenKind::Eof)) return;
-    int line = peek().line;
-    while (!check(TokenKind::Eof) && peek().line <= line) consume();
+void Parser::synchronize(int line) {
+    while (!check(TokenKind::Eof) && peek().line <= line) {
+        // A semicolon ends the broken statement; leave it for parseAll to skip
+        // so a valid statement after it is not lost.
+        if (check(TokenKind::Semicolon)) return;
+        consume();
+    }
 }
 
 void Parser::fillProgram(Program& p) {
@@ -85,9 +95,13 @@ Program Parser::parseAll() {
     while (!check(TokenKind::Eof)) {
         const size_t before = errors_.size();
         if (match(TokenKind::Semicolon)) continue;
+        const int startLine = peek().line;
         auto s = statement();
         if (errors_.size() > before) {
-            synchronize();
+            // Skip the rest of the failing statement's starting line. Using the
+            // error token's line can swallow a valid line after a missing
+            // delimiter was reported against the next line.
+            synchronize(startLine);
             error_.clear();
             continue;
         }
@@ -135,54 +149,33 @@ StmtPtr Parser::statement() {
     }
 
     int line = peek().line;
+    const Token start = peek();
     if (check(TokenKind::Identifier)) {
         std::string n = peek().text;
-        auto isZeroArg = [&] {
-            return n == "hidepie" || n == "showpie" || n == "exitpie" || n == "exitprogram" ||
-                   n == "beepasterisk" || n == "beepexclamation" || n == "beephand" || n == "beepquestion" ||
-                   n == "beepdefault" || n == "controlpanel" || n == "controlpanelkeyboard" ||
-                   n == "controlpanelmouse" || n == "controlpanelmidi" || n == "controlpanelspeech" ||
-                   n == "controlpanelppjoy" || n == "controlpaneljoystick" || n == "flashpiewindow" ||
-                   n == "minimizepie" || n == "maximizepie" || n == "restorepie" || n == "unminimizepie" ||
-                   n == "unmaximizepie";
-        };
-        auto isOneArg = [&] {
-            return n == "press" || n == "release" || n == "type" || n == "say" || n == "swallow" ||
-                   n == "beep" || n == "execute" || n == "debugprint" || n == "display" || n == "playsound" ||
-                   n == "sendosc" || n == "broadcastosc" || n == "wiimotepoke" || n == "wiimotesend" ||
-                   n == "typeunicode" || n == "addcode";
-        };
         bool nextParen = peek(1).kind == TokenKind::LParen;
         bool nextAssign = peek(1).kind == TokenKind::Equal || peek(1).kind == TokenKind::ColonEqual ||
                           peek(1).kind == TokenKind::PlusEqual;
-        if (!nextParen && !nextAssign && isZeroArg()) {
-            Token id = consume();
-            auto call = std::make_unique<CallExpr>();
-            call->name = n;
-            call->line = id.line;
-            call->column = id.column;
-            call->id = nextId_++;
-            auto stmt = std::make_unique<ExprStmt>();
-            stmt->line = id.line;
-            stmt->column = id.column;
-            stmt->id = nextId_++;
-            stmt->expr = std::move(call);
-            return stmt;
-        }
-        if (!nextParen && !nextAssign && isOneArg() && peek(1).kind != TokenKind::Eof && peek(1).line == line) {
-            Token id = consume();
-            auto call = std::make_unique<CallExpr>();
-            call->name = n;
-            call->line = id.line;
-            call->column = id.column;
-            call->id = nextId_++;
-            call->args.push_back(expression());
-            auto stmt = std::make_unique<ExprStmt>();
-            stmt->line = id.line;
-            stmt->column = id.column;
-            stmt->id = nextId_++;
-            stmt->expr = std::move(call);
-            return stmt;
+        if (!nextParen && !nextAssign) {
+            // The registry says whether this function may be written without
+            // parentheses, and how many arguments that form takes.
+            const builtins::Entry* entry = builtins::find(n);
+            const int bareArgs = entry ? entry->parenlessArgs : -1;
+            const bool hasArg = peek(1).kind != TokenKind::Eof && peek(1).line == line;
+            if (bareArgs == 0 || (bareArgs == 1 && hasArg)) {
+                Token id = consume();
+                auto call = std::make_unique<CallExpr>();
+                call->name = n;
+                call->line = id.line;
+                call->column = id.column;
+                call->id = nextId_++;
+                if (bareArgs == 1) call->args.push_back(expression());
+                auto stmt = std::make_unique<ExprStmt>();
+                stmt->line = id.line;
+                stmt->column = id.column;
+                stmt->id = nextId_++;
+                stmt->expr = std::move(call);
+                return stmt;
+            }
         }
     }
     if (check(TokenKind::EndKw) &&
@@ -229,6 +222,10 @@ StmtPtr Parser::statement() {
     if (match(TokenKind::PlusEqual) || match(TokenKind::MinusEqual) || match(TokenKind::StarEqual) ||
         match(TokenKind::SlashEqual)) {
         TokenKind k = tokens_[i_ - 1].kind;
+        if (peek().line != line) {
+            failAt("expression expected after assignment operator", line, tokens_[i_ - 1].column);
+            return nullptr;
+        }
         auto stmt = std::make_unique<AssignStmt>();
         stmt->line = line;
         stmt->id = nextId_++;
@@ -242,6 +239,10 @@ StmtPtr Parser::statement() {
     }
 
     if (match(TokenKind::Equal)) {
+        if (peek().line != line) {
+            failAt("expression expected after '='", line, tokens_[i_ - 1].column);
+            return nullptr;
+        }
         auto stmt = std::make_unique<AssignStmt>();
         stmt->line = line;
         stmt->id = nextId_++;
@@ -252,6 +253,10 @@ StmtPtr Parser::statement() {
     }
 
     if (match(TokenKind::ColonEqual)) {
+        if (peek().line != line) {
+            failAt("expression expected after ':='", line, tokens_[i_ - 1].column);
+            return nullptr;
+        }
         auto stmt = std::make_unique<AssignStmt>();
         stmt->line = line;
         stmt->id = nextId_++;
@@ -261,6 +266,10 @@ StmtPtr Parser::statement() {
         return stmt;
     }
     if (match(TokenKind::Arrow)) {
+        if (peek().line != line) {
+            failAt("assignment target expected after '=>'", line, tokens_[i_ - 1].column);
+            return nullptr;
+        }
         auto stmt = std::make_unique<AssignStmt>();
         stmt->line = line;
         stmt->id = nextId_++;
@@ -277,7 +286,9 @@ StmtPtr Parser::statement() {
         stmt->expr = std::move(expr);
         return stmt;
     }
-    fail("assignment, if, wait, or function call expected (instead of " + tokenDisplay(peek()) + ")");
+    const int len = start.text.empty() ? 1 : static_cast<int>(start.text.size());
+    failAt("assignment, if, wait, or function call expected (instead of " + tokenDisplay(start) + ")",
+           start.line, start.column, len);
     return nullptr;
 }
 
@@ -335,8 +346,9 @@ StmtPtr Parser::ifStatement() {
             if (s) nested->thenBody.push_back(std::move(s));
         }
         if (match(TokenKind::Else)) {
-            while (!check(TokenKind::EndKw) && !check(TokenKind::EndIf) && !check(TokenKind::Eof) &&
-                   !check(TokenKind::If) && error_.empty()) {
+            // An inline else ends at the next if/else/elseif/end, so a nested
+            // if without its own endif cannot swallow the outer else.
+            while (!atIfEnd() && !check(TokenKind::If) && error_.empty()) {
                 if (match(TokenKind::Semicolon)) continue;
                 auto s = statement();
                 if (s) nested->elseBody.push_back(std::move(s));
@@ -344,8 +356,7 @@ StmtPtr Parser::ifStatement() {
         }
         stmt->elseBody.push_back(std::move(nested));
     } else if (match(TokenKind::Else)) {
-        while (!check(TokenKind::EndKw) && !check(TokenKind::EndIf) && !check(TokenKind::Eof) &&
-               !check(TokenKind::If) && error_.empty()) {
+        while (!atIfEnd() && !check(TokenKind::If) && error_.empty()) {
             if (match(TokenKind::Semicolon)) continue;
             auto s = statement();
             if (s) stmt->elseBody.push_back(std::move(s));
@@ -730,11 +741,15 @@ ExprPtr Parser::unary() {
 ExprPtr Parser::postfix() {
     auto expr = primary();
     while (match(TokenKind::Dot)) {
+        Token dot = tokens_[i_ - 1];
         if (!check(TokenKind::Identifier) && !check(TokenKind::Number) && !check(TokenKind::True) &&
             !check(TokenKind::False) && !check(TokenKind::Var) && !check(TokenKind::Begin) &&
             !check(TokenKind::Wait) && !check(TokenKind::EndKw) && !check(TokenKind::To) &&
             !check(TokenKind::Mod) && !check(TokenKind::Div)) {
-            fail("property name expected (instead of " + tokenDisplay(peek()) + ")");
+            std::string msg = "property name expected (instead of " + tokenDisplay(peek()) + ")";
+            if (auto* base = dynamic_cast<NameExpr*>(expr.get()); base && base->name == "key")
+                msg = "key name expected after 'Key.' (instead of " + tokenDisplay(peek()) + ")";
+            failAt(msg, dot.line, dot.column);
             return expr;
         }
         Token nameTok = consume();

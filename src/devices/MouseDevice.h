@@ -33,7 +33,7 @@ public:
     int realDirectY() const { return combinedRealY_; }
 
     void addRawDelta(int dx, int dy);
-    void handleRaw(void* headerDevice, int dx, int dy, unsigned short buttonFlags);
+    void handleRaw(void* headerDevice, int dx, int dy, unsigned short buttonFlags, short wheelDelta);
 
 private:
     struct Phys {
@@ -71,6 +71,10 @@ private:
     void* swallowHook_ = nullptr;
     bool rawReady_ = false;
     bool swallow_ = false;
+    bool wheelUp_ = false;
+    bool wheelDown_ = false;
+    bool wheelLeft_ = false;
+    bool wheelRight_ = false;
     std::unordered_map<void*, int> handleIndex_;
     std::vector<Phys> mice_; // 1-based in usage, stored 0-based
 };

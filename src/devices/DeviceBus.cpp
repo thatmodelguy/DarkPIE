@@ -16,6 +16,10 @@
 #include <cstring>
 
 namespace {
+
+constexpr const char* kDebugPath = "debug";
+constexpr const char* kStartingPath = "starting";
+
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -33,24 +37,6 @@ bool isBareMouseButtonName(const std::string& root) {
     return false;
 }
 
-bool isUnsupportedDevice(const std::string& root) {
-    static const char* names[] = {"p5", "glove", "kinect", "trackir", "falcon", "spaceball",
-                                  "rower", "bdremote"};
-    for (auto n : names) {
-        if (root == n) return true;
-        if (root.rfind(n, 0) == 0 && root.size() > strlen(n) && std::isdigit(static_cast<unsigned char>(root[strlen(n)])))
-            return true;
-    }
-    return false;
-}
-
-bool indexedName(const std::string& root, const char* prefix, int& index) {
-    const size_t n = std::strlen(prefix);
-    if (root.size() <= n || root.compare(0, n, prefix) != 0) return false;
-    if (!std::isdigit(static_cast<unsigned char>(root[n]))) return false;
-    index = std::stoi(root.substr(n));
-    return true;
-}
 }
 
 DeviceBus::DeviceBus() {
@@ -113,6 +99,7 @@ void DeviceBus::beginFrame() {
     mouse_->dryRun = dryRun;
     cursors_->dryRun = dryRun;
     controllers_->dryRun = dryRun;
+    keyboard_->poll();
     midi_->dryRun = dryRun;
     osc_->dryRun = dryRun;
     starting = (frames_ == 0);
@@ -304,54 +291,168 @@ void DeviceBus::sendOsc(const std::string& ip, int port, const std::string& addr
     osc_->send(ip, port, address, args);
 }
 
+// Every root this bus handles itself, with the code that serves it. The same
+// table feeds the script checker's hints, so a root and its handler stay together.
+const std::vector<DeviceBus::Root>& DeviceBus::rootTable() {
+    auto varGet = [](DeviceBus& bus, const std::string&, int, const std::string& rest) {
+        return bus.getVar(rest);
+    };
+    auto varSet = [](DeviceBus& bus, const std::string&, int, const std::string& rest, const Value& value) {
+        bus.setVar(rest, value);
+    };
+    auto keyboardGet = [](DeviceBus& bus, const std::string&, int index, const std::string& rest) {
+        if (index >= 0 && (rest == "exists" || rest == "present"))
+            return Value::boolean(bus.keyboard_->get("count").asNumber() >= index);
+        return bus.keyboard_->get(rest);
+    };
+    auto keyboardSet = [](DeviceBus& bus, const std::string&, int, const std::string& rest, const Value& value) {
+        bus.keyboard_->setProperty(rest, value);
+    };
+    auto mouseGet = [](DeviceBus& bus, const std::string&, int index, const std::string& rest) {
+        return index >= 0 ? bus.mouse_->getIndexed(index, rest) : bus.mouse_->get(rest);
+    };
+    auto mouseSet = [](DeviceBus& bus, const std::string& root, int index, const std::string& rest, const Value& value) {
+        if (index >= 0) {
+            bus.warnOnce(root, "Individual mice (mouse" + std::to_string(index) + ") are read-only.");
+            return;
+        }
+        bus.mouse_->set(rest, value);
+    };
+    auto fakeMouseGet = [](DeviceBus& bus, const std::string&, int, const std::string& rest) {
+        if (rest == "directinputx") return Value::number(bus.mouse_->fakeDirectX(), "mickeys");
+        if (rest == "directinputy") return Value::number(bus.mouse_->fakeDirectY(), "mickeys");
+        if (rest == "directinput2d")
+            return Value::vector({static_cast<double>(bus.mouse_->fakeDirectX()),
+                                  static_cast<double>(bus.mouse_->fakeDirectY())},
+                                 "mickeys");
+        return bus.mouse_->get(rest);
+    };
+    auto cursorGet = [](DeviceBus& bus, const std::string&, int index, const std::string& rest) {
+        if (index >= 0) return bus.cursors_->get(index, rest);
+        return bus.mouse_->get(rest.empty() ? "cursorposx" : rest);
+    };
+    auto cursorSet = [](DeviceBus& bus, const std::string&, int index, const std::string& rest, const Value& value) {
+        if (index >= 0) bus.cursors_->set(index, rest, value);
+        else bus.mouse_->set(rest, value);
+    };
+    auto screenGetRoot = [](DeviceBus& bus, const std::string&, int, const std::string& rest) {
+        return bus.screenGet(rest);
+    };
+    auto screenSetRoot = [](DeviceBus& bus, const std::string&, int, const std::string& rest, const Value& value) {
+        bus.screenSet(rest, value);
+    };
+    auto windowGetRoot = [](DeviceBus& bus, const std::string&, int, const std::string& rest) {
+        return bus.windowGet(rest);
+    };
+    auto touchpadGetRoot = [](DeviceBus& bus, const std::string&, int, const std::string& rest) {
+        return bus.touchpadGet(rest);
+    };
+    auto touchpadSetRoot = [](DeviceBus& bus, const std::string&, int, const std::string& rest, const Value& value) {
+        bus.touchpadSet(rest, value);
+    };
+    auto speechGet = [](DeviceBus& bus, const std::string& root, int, const std::string& rest) {
+        return bus.speech_->getProperty(root, rest);
+    };
+    auto speechSet = [](DeviceBus& bus, const std::string& root, int, const std::string& rest, const Value& value) {
+        bus.speech_->setProperty(root, rest, value);
+    };
+    auto pieGet = [](DeviceBus& bus, const std::string&, int, const std::string& rest) {
+        if (rest == "framerate") return Value::number(60);
+        if (rest == "mousedpi") return Value::number(bus.mouseDpi);
+        if (rest == "epsilon") return Value::number(bus.pieEpsilon);
+        return Value::null();
+    };
+    auto pieSet = [](DeviceBus& bus, const std::string&, int, const std::string& rest, const Value& value) {
+        if (rest == "mousedpi") bus.mouseDpi = value.asNumber();
+        if (rest == "epsilon") bus.pieEpsilon = value.asNumber();
+    };
+    auto unsupportedGet = [](DeviceBus& bus, const std::string& root, int, const std::string&) {
+        bus.warnOnce(root, "Unsupported device '" + root + "'.");
+        return Value::boolean(false);
+    };
+    auto unsupportedSet = [](DeviceBus& bus, const std::string& root, int, const std::string&, const Value&) {
+        bus.warnOnce(root, "Unsupported device '" + root + "'.");
+    };
+
+    static const std::vector<Root> table = {
+        {"var", "var", false, varGet, varSet},
+        {"key", "Key", true, keyboardGet, keyboardSet},
+        {"keyboard", "Keyboard", true, keyboardGet, keyboardSet},
+        {"mouse", "Mouse", true, mouseGet, mouseSet},
+        {"realmouse", "RealMouse", false, mouseGet, mouseSet},
+        {"fakemouse", "FakeMouse", false, fakeMouseGet, mouseSet},
+        {"cursor", "Cursor", true, cursorGet, cursorSet},
+        {"screen", "Screen", true, screenGetRoot, screenSetRoot},
+        // Window is readable only; assigning a bare "window" has always fallen
+        // through to the bare-key path below, so leave its setter empty.
+        {"window", "Window", false, windowGetRoot, {}},
+        {"touchpad", "Touchpad", false, touchpadGetRoot, touchpadSetRoot},
+        {"speech", "Speech", false, speechGet, speechSet},
+        {"microphone", "Microphone", false, speechGet, speechSet},
+        {"pie", "Pie", false, pieGet, pieSet},
+        {"p5", "P5", true, unsupportedGet, unsupportedSet},
+        {"glove", "Glove", true, unsupportedGet, unsupportedSet},
+        {"kinect", "Kinect", true, unsupportedGet, unsupportedSet},
+        {"trackir", "TrackIR", true, unsupportedGet, unsupportedSet},
+        {"falcon", "Falcon", true, unsupportedGet, unsupportedSet},
+        {"spaceball", "Spaceball", true, unsupportedGet, unsupportedSet},
+        {"rower", "Rower", true, unsupportedGet, unsupportedSet},
+        {"bdremote", "BDRemote", true, unsupportedGet, unsupportedSet},
+    };
+    return table;
+}
+
+const DeviceBus::Root* DeviceBus::findRoot(const std::string& root, int& index) {
+    index = -1;
+    for (const auto& entry : rootTable()) {
+        const size_t n = std::strlen(entry.name);
+        if (root.compare(0, n, entry.name) != 0) continue;
+        if (root.size() == n) return &entry;
+        if (!entry.indexed || !deviceRoots::hasIndexSuffix(std::string_view(root).substr(n))) continue;
+        index = std::stoi(root.substr(n));
+        return &entry;
+    }
+    return nullptr;
+}
+
+const std::vector<DeviceRootName>& DeviceBus::rootNames() {
+    static const std::vector<DeviceRootName> names = [] {
+        std::vector<DeviceRootName> out;
+        for (const auto& entry : rootTable()) out.push_back({entry.name, entry.display, entry.indexed});
+        return out;
+    }();
+    return names;
+}
+
+const std::vector<DeviceBus::Global>& DeviceBus::globalNames() {
+    static const std::vector<Global> names = {
+        {kDebugPath, "debug"},
+        {kStartingPath, "Starting"},
+    };
+    return names;
+}
+
+bool DeviceBus::isGlobal(std::string_view name) {
+    for (const auto& global : globalNames()) {
+        if (name == global.name) return true;
+    }
+    return false;
+}
+
 Value DeviceBus::get(const std::string& pathRaw) {
     std::string path = lower(pathRaw);
-    if (path == "debug") return Value::string(debugText_);
-    if (path == "starting") return Value::boolean(starting);
+    if (path == kDebugPath) return Value::string(debugText_);
+    if (path == kStartingPath) return Value::boolean(starting);
 
     auto dot = path.find('.');
     std::string root = dot == std::string::npos ? path : path.substr(0, dot);
     std::string rest = dot == std::string::npos ? std::string() : path.substr(dot + 1);
 
-    if (root == "var") return getVar(rest);
-    int keyIndex = 0;
-    if (indexedName(root, "keyboard", keyIndex) || indexedName(root, "key", keyIndex)) {
-        if (rest == "exists" || rest == "present") return Value::boolean(keyboard_->get("count").asNumber() >= keyIndex);
-        return keyboard_->get(rest);
-    }
-    if (root == "key" || root == "keyboard") return keyboard_->get(rest);
-    int mouseIndex = 0;
-    if (indexedName(root, "mouse", mouseIndex)) return mouse_->getIndexed(mouseIndex, rest);
-    if (root == "mouse" || root == "realmouse") return mouse_->get(rest);
-    if (root == "fakemouse") {
-        if (rest == "directinputx") return Value::number(mouse_->fakeDirectX(), "mickeys");
-        if (rest == "directinputy") return Value::number(mouse_->fakeDirectY(), "mickeys");
-        if (rest == "directinput2d")
-            return Value::vector({static_cast<double>(mouse_->fakeDirectX()), static_cast<double>(mouse_->fakeDirectY())},
-                                 "mickeys");
-        return mouse_->get(rest);
-    }
-    int cursorIndex = 0;
-    if (indexedName(root, "cursor", cursorIndex)) return cursors_->get(cursorIndex, rest);
-    if (root == "cursor") return mouse_->get(rest.empty() ? "cursorposx" : rest);
-    int screenIndex = 0;
-    if (root == "screen" || indexedName(root, "screen", screenIndex)) return screenGet(rest);
-    if (root == "window") return windowGet(rest);
-    if (root == "touchpad") return touchpadGet(rest);
-    if (osc_->handles(root)) return osc_->get(root, rest);
-    if (root == "speech" || root == "microphone") return speech_->getProperty(root, rest);
-    if (midi_->handles(root)) return midi_->get(root, rest);
+    int index = 0;
+    if (const Root* entry = findRoot(root, index)) return entry->get(*this, root, index, rest);
     if (controllers_->handles(root)) return controllers_->get(root, rest);
-    if (root == "pie") {
-        if (rest == "framerate") return Value::number(60);
-        if (rest == "mousedpi") return Value::number(mouseDpi);
-        if (rest == "epsilon") return Value::number(pieEpsilon);
-        return Value::null();
-    }
-    if (isUnsupportedDevice(root)) {
-        warnOnce(root, "Unsupported device '" + root + "'.");
-        return Value::boolean(false);
-    }
+    if (midi_->handles(root)) return midi_->get(root, rest);
+    if (osc_->handles(root)) return osc_->get(root, rest);
     if (rest.empty() && isBareMouseButtonName(root)) return mouse_->get(root);
     if (rest.empty() && KeyboardDevice::isKnownKey(root)) return keyboard_->get(root);
     warnOnce(path, "Unknown identifier '" + pathRaw + "'.");
@@ -361,7 +462,7 @@ Value DeviceBus::get(const std::string& pathRaw) {
 void DeviceBus::set(const std::string& pathRaw, const Value& value, bool force) {
     (void)force;
     std::string path = lower(pathRaw);
-    if (path == "debug") {
+    if (path == kDebugPath) {
         debugText_ = value.asString();
         if (debugHandler_) debugHandler_(debugText_);
         return;
@@ -370,66 +471,28 @@ void DeviceBus::set(const std::string& pathRaw, const Value& value, bool force) 
     std::string root = dot == std::string::npos ? path : path.substr(0, dot);
     std::string rest = dot == std::string::npos ? std::string() : path.substr(dot + 1);
 
-    if (root == "var") {
-        setVar(rest, value);
-        return;
+    int index = 0;
+    if (const Root* entry = findRoot(root, index)) {
+        if (entry->set) {
+            entry->set(*this, root, index, rest, value);
+            return;
+        }
+        if (!rest.empty()) {
+            warnOnce(path, "Unknown assignment target '" + pathRaw + "'.");
+            return;
+        }
+        // A root with no setter still takes the bare-key path below.
     }
-    int keyIndex = 0;
-    if (root == "key" || root == "keyboard" || indexedName(root, "keyboard", keyIndex) ||
-        indexedName(root, "key", keyIndex)) {
-        keyboard_->setProperty(rest, value);
-        return;
-    }
-    int mouseIndex = 0;
-    if (indexedName(root, "mouse", mouseIndex)) {
-        warnOnce(root, "Individual mice (mouse" + std::to_string(mouseIndex) + ") are read-only.");
-        return;
-    }
-    if (root == "mouse" || root == "fakemouse" || root == "realmouse") {
-        mouse_->set(rest, value);
-        return;
-    }
-    int cursorIndex = 0;
-    if (indexedName(root, "cursor", cursorIndex)) {
-        cursors_->set(cursorIndex, rest, value);
-        return;
-    }
-    if (root == "cursor") {
-        mouse_->set(rest, value);
-        return;
-    }
-    if (root == "pie") {
-        if (rest == "mousedpi") mouseDpi = value.asNumber();
-        if (rest == "epsilon") pieEpsilon = value.asNumber();
-        return;
-    }
-    int screenIndex = 0;
-    if (root == "screen" || indexedName(root, "screen", screenIndex)) {
-        screenSet(rest, value);
-        return;
-    }
-    if (root == "touchpad") {
-        touchpadSet(rest, value);
-        return;
-    }
-    if (osc_->handles(root)) {
-        osc_->set(root, rest, value);
-        return;
-    }
-    if (root == "speech" || root == "microphone") {
-        speech_->setProperty(root, rest, value);
+    if (controllers_->handles(root)) {
+        controllers_->set(root, rest, value);
         return;
     }
     if (midi_->handles(root)) {
         midi_->set(root, rest, value);
         return;
     }
-    if (controllers_->handles(root)) {
-        controllers_->set(root, rest, value);
-        return;
-    }
-    if (isUnsupportedDevice(root)) {
-        warnOnce(root, "Unsupported device '" + root + "'.");
+    if (osc_->handles(root)) {
+        osc_->set(root, rest, value);
         return;
     }
     if (rest.empty()) {
@@ -442,3 +505,52 @@ void DeviceBus::set(const std::string& pathRaw, const Value& value, bool force) 
     }
     warnOnce(path, "Unknown assignment target '" + pathRaw + "'.");
 }
+
+namespace {
+
+const std::vector<DeviceRootName>& registeredRoots() {
+    static const std::vector<DeviceRootName> roots = [] {
+        std::vector<DeviceRootName> out = DeviceBus::rootNames();
+        for (const auto& root : GameControllers::rootNames()) out.push_back(root);
+        for (const auto& root : MidiDevice::rootNames()) out.push_back(root);
+        for (const auto& root : OscDevice::rootNames()) out.push_back(root);
+        return out;
+    }();
+    return roots;
+}
+
+}  // namespace
+
+namespace deviceRoots {
+
+const std::vector<DeviceRootName>& entries() { return registeredRoots(); }
+
+const std::vector<std::string>& hintNames() {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> out;
+        for (const auto& entry : entries()) out.push_back(entry.display);
+        return out;
+    }();
+    return names;
+}
+
+bool isRoot(std::string_view name) {
+    for (const auto& entry : entries()) {
+        std::string_view candidate = name;
+        std::string normalized;
+        if (entry.ignoresUnderscore) {
+            normalized.reserve(name.size());
+            for (char c : name)
+                if (c != '_') normalized.push_back(c);
+            candidate = normalized;
+        }
+        const std::string_view root(entry.name);
+        if (candidate == root) return true;
+        if (entry.indexed && candidate.size() > root.size() &&
+            candidate.substr(0, root.size()) == root && hasIndexSuffix(candidate.substr(root.size())))
+            return true;
+    }
+    return false;
+}
+
+}  // namespace deviceRoots

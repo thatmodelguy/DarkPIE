@@ -1,7 +1,13 @@
 #include "ScriptEditor.h"
 #include "Theme.h"
 
+#include "devices/DeviceBus.h"
+#include "devices/DeviceRoots.h"
+#include "lang/Builtins.h"
+#include "lang/Lexer.h"
+
 #include <algorithm>
+#include <vector>
 #include <QColor>
 #include <QFont>
 #include <QPainter>
@@ -14,6 +20,31 @@
 #include <QTextFormat>
 
 namespace {
+
+QStringList namesToQStringList(const std::vector<std::string>& names) {
+    QStringList out;
+    for (const auto& name : names) out << QString::fromStdString(name);
+    return out;
+}
+
+// Everything the engine knows by name: functions (including aliases and
+// assignment-only forms), device roots and the bus globals.
+QStringList highlighterNames() {
+    QStringList out;
+    for (const auto& entry : builtins::entries()) out << QString::fromLatin1(entry.name);
+    for (const auto& root : deviceRoots::entries()) out << QString::fromLatin1(root.name);
+    for (const auto& global : DeviceBus::globalNames()) out << QString::fromLatin1(global.name);
+    return out;
+}
+
+QRegularExpression wordRegex(const QStringList& words) {
+    QStringList escaped;
+    escaped.reserve(words.size());
+    for (const auto& word : words) escaped << QRegularExpression::escape(word);
+    return QRegularExpression(QStringLiteral("\\b(?:%1)\\b").arg(escaped.join(QLatin1Char('|'))),
+                              QRegularExpression::CaseInsensitiveOption);
+}
+
 class LineNumberArea : public QWidget {
 public:
     explicit LineNumberArea(ScriptEditor* editor) : QWidget(editor), editor_(editor) {}
@@ -43,38 +74,18 @@ void PieHighlighter::highlightBlock(const QString& text) {
     QTextCharFormat number;
     number.setForeground(colors.number);
 
-    static const QStringList keywords = {
-        QStringLiteral("if"), QStringLiteral("then"), QStringLiteral("else"), QStringLiteral("elseif"),
-        QStringLiteral("end"), QStringLiteral("and"), QStringLiteral("but"), QStringLiteral("or"), QStringLiteral("not"),
-        QStringLiteral("var"), QStringLiteral("wait"), QStringLiteral("begin"), QStringLiteral("true"),
-        QStringLiteral("false"), QStringLiteral("endif"), QStringLiteral("in"), QStringLiteral("starting"),
-        QStringLiteral("while"), QStringLiteral("for"), QStringLiteral("do"), QStringLiteral("to"),
-        QStringLiteral("neither"), QStringLiteral("nor")};
-    for (const auto& k : keywords) {
-        QRegularExpression re(QStringLiteral("\\b%1\\b").arg(k), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression functionWords = wordRegex(highlighterNames());
+    static const QRegularExpression keywordWords = wordRegex(namesToQStringList(Lexer::keywords()));
+    auto mark = [&](const QRegularExpression& re, const QTextCharFormat& fmt) {
         auto it = re.globalMatch(text);
         while (it.hasNext()) {
             auto m = it.next();
-            setFormat(m.capturedStart(), m.capturedLength(), keyword);
+            setFormat(m.capturedStart(), m.capturedLength(), fmt);
         }
-    }
-    static const QStringList fns = {
-        QStringLiteral("said"), QStringLiteral("say"), QStringLiteral("press"), QStringLiteral("release"),
-        QStringLiteral("type"), QStringLiteral("askedfor"), QStringLiteral("keepdown"), QStringLiteral("toggle"),
-        QStringLiteral("key"), QStringLiteral("keyboard"), QStringLiteral("mouse"), QStringLiteral("cursor"),
-        QStringLiteral("screen"), QStringLiteral("speech"), QStringLiteral("microphone"), QStringLiteral("debug"),
-        QStringLiteral("joystick"), QStringLiteral("joy"), QStringLiteral("wiimote"), QStringLiteral("nunchuk"),
-        QStringLiteral("xinput"), QStringLiteral("ppjoy"), QStringLiteral("any"), QStringLiteral("midi"),
-        QStringLiteral("osc"), QStringLiteral("window"), QStringLiteral("touchpad"), QStringLiteral("classic"),
-        QStringLiteral("guitar"), QStringLiteral("sixaxis")};
-    for (const auto& k : fns) {
-        QRegularExpression re(QStringLiteral("\\b%1\\b").arg(k), QRegularExpression::CaseInsensitiveOption);
-        auto it = re.globalMatch(text);
-        while (it.hasNext()) {
-            auto m = it.next();
-            setFormat(m.capturedStart(), m.capturedLength(), fn);
-        }
-    }
+    };
+    // Functions first, so keywords that are also names (var) keep their colour.
+    mark(functionWords, fn);
+    mark(keywordWords, keyword);
     QRegularExpression nums(QStringLiteral("\\b\\d+(\\.\\d+)?\\b"));
     auto nit = nums.globalMatch(text);
     while (nit.hasNext()) {

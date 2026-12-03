@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DeviceRoots.h"
 #include "lang/Value.h"
 
 #include <functional>
@@ -32,6 +33,19 @@ public:
 
     Value get(const std::string& path);
     void set(const std::string& path, const Value& value, bool force);
+
+    // Roots this bus handles itself; the controllers, MIDI and OSC devices add
+    // their own rows. The script checker reads the combined list for hints.
+    static const std::vector<DeviceRootName>& rootNames();
+
+    // Identifiers handled before the root split: readable/writable globals that
+    // are not device roots.
+    struct Global {
+        const char* name;
+        const char* display;
+    };
+    static const std::vector<Global>& globalNames();
+    static bool isGlobal(std::string_view name);
 
     void setDebugHandler(std::function<void(const std::string&)> handler);
     std::string consumeDebug();
@@ -70,8 +84,20 @@ private:
     Value windowGet(const std::string& name) const;
     Value touchpadGet(const std::string& name);
     void touchpadSet(const std::string& name, const Value& value);
-    Value oscGet(int index, const std::string& rest);
-    void oscSet(int index, const std::string& rest, const Value& value);
+
+    // index is -1 when the root was spelled without a number. A root whose set
+    // is empty is readable only and falls through to the generic assignment path.
+    struct Root {
+        const char* name;
+        const char* display;
+        bool indexed;
+        std::function<Value(DeviceBus&, const std::string& root, int index, const std::string& rest)> get;
+        std::function<void(DeviceBus&, const std::string& root, int index, const std::string& rest,
+                           const Value& value)>
+            set;
+    };
+    static const std::vector<Root>& rootTable();
+    static const Root* findRoot(const std::string& root, int& index);
 
     KeyboardDevice* keyboard_ = nullptr;
     SpeechDevice* speech_ = nullptr;

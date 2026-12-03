@@ -26,8 +26,9 @@ private:
     bool matchAny(std::initializer_list<TokenKind> kinds);
     Token consume();
     void fail(const std::string& msg);
+    void failAt(const std::string& msg, int line, int column, int length = 1);
     void expect(TokenKind k, const char* name);
-    void synchronize();
+    void synchronize(int line);
     void fillProgram(Program& p);
 
     StmtPtr statement();

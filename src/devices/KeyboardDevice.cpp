@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
@@ -14,6 +16,70 @@ std::string lower(std::string s) {
 }
 
 KeyboardDevice* g_kbHookOwner = nullptr;
+
+long long nowMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+double systemRepeatRateHz() {
+    DWORD speed = 31;
+    if (!SystemParametersInfoW(SPI_GETKEYBOARDSPEED, 0, &speed, 0)) speed = 31;
+    if (speed > 31) speed = 31;
+    // Windows maps keyboard speed 0..31 to roughly 2.5..30 repeats per second.
+    return 2.5 + (static_cast<double>(speed) / 31.0) * 27.5;
+}
+
+std::vector<unsigned short> rawVkAliases(unsigned short vk, unsigned short scan) {
+    std::vector<unsigned short> aliases{vk};
+    const bool extended = (scan & 0xE000) != 0;
+    const unsigned short base = scan & 0xFF;
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+        aliases.push_back(VK_SHIFT);
+        aliases.push_back(base == 0x36 ? VK_RSHIFT : VK_LSHIFT);
+    } else if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
+        aliases.push_back(VK_CONTROL);
+        aliases.push_back((vk == VK_RCONTROL || extended) ? VK_RCONTROL : VK_LCONTROL);
+    } else if (vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU) {
+        aliases.push_back(VK_MENU);
+        aliases.push_back(extended ? VK_RMENU : VK_LMENU);
+    } else if (vk == VK_LWIN || vk == VK_RWIN) {
+        aliases.push_back(vk);
+    }
+    return aliases;
+}
+
+unsigned short scanCodeForVk(unsigned short vk) {
+    WORD scan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX));
+    if (scan == 0) scan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    if (scan == 0) return 0;
+    const bool extended = vk == VK_INSERT || vk == VK_DELETE || vk == VK_HOME || vk == VK_END ||
+                          vk == VK_PRIOR || vk == VK_NEXT || vk == VK_LEFT || vk == VK_RIGHT ||
+                          vk == VK_UP || vk == VK_DOWN || vk == VK_NUMLOCK || vk == VK_DIVIDE ||
+                          vk == VK_RCONTROL || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN ||
+                          vk == VK_APPS;
+    return static_cast<unsigned short>((scan & 0xFF) | (extended ? 0xE000 : 0));
+}
+
+LRESULT CALLBACK rawKeyboardProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* keyboard = reinterpret_cast<KeyboardDevice*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+    if (msg == WM_INPUT && keyboard) {
+        UINT size = 0;
+        GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER));
+        if (size > 0) {
+            std::vector<BYTE> buffer(size);
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buffer.data(), &size,
+                                sizeof(RAWINPUTHEADER)) == size) {
+                const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer.data());
+                if (raw->header.dwType == RIM_TYPEKEYBOARD) {
+                    const RAWKEYBOARD& k = raw->data.keyboard;
+                    keyboard->handleRaw(raw->header.hDevice, k.VKey, k.MakeCode, k.Flags);
+                }
+            }
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 
 bool parseUnicodeName(const std::string& key, wchar_t& ch) {
     if (key.size() < 8 || key.rfind("unicode", 0) != 0) return false;
@@ -120,7 +186,13 @@ LRESULT CALLBACK keyboardSwallowProc(int code, WPARAM wParam, LPARAM lParam) {
 }
 }
 
-KeyboardDevice::~KeyboardDevice() { reset(); }
+KeyboardDevice::~KeyboardDevice() {
+    reset();
+    if (hwnd_) {
+        DestroyWindow(static_cast<HWND>(hwnd_));
+        hwnd_ = nullptr;
+    }
+}
 
 KeyboardDevice::KeyboardDevice() {
     auto add = [&](const char* name, unsigned short vk) { map_[name] = vk; };
@@ -174,6 +246,7 @@ KeyboardDevice::KeyboardDevice() {
     add("ralt", VK_RMENU);
     add("rightalt", VK_RMENU);
     add("windows", VK_LWIN);
+    add("start", VK_LWIN);
     add("win", VK_LWIN);
     add("leftwindows", VK_LWIN);
     add("lwin", VK_LWIN);
@@ -182,6 +255,7 @@ KeyboardDevice::KeyboardDevice() {
     add("apps", VK_APPS);
     add("capslock", VK_CAPITAL);
     add("numlock", VK_NUMLOCK);
+    add("numblock", VK_NUMLOCK);
     add("scrolllock", VK_SCROLL);
     add("printscreen", VK_SNAPSHOT);
     add("pause", VK_PAUSE);
@@ -194,6 +268,7 @@ KeyboardDevice::KeyboardDevice() {
     }
     add("numpadenter", VK_RETURN);
     add("numpadplus", VK_ADD);
+    add("add", VK_ADD);
     add("numpadminus", VK_SUBTRACT);
     add("numpadmultiply", VK_MULTIPLY);
     add("numpaddivide", VK_DIVIDE);
@@ -223,9 +298,12 @@ KeyboardDevice::KeyboardDevice() {
     add("equals", VK_OEM_PLUS);
     add("equal", VK_OEM_PLUS);
     add("comma", VK_OEM_COMMA);
+    add("lessthan", VK_OEM_COMMA);
     add("period", VK_OEM_PERIOD);
+    add("greaterthan", VK_OEM_PERIOD);
     add("dot", VK_OEM_PERIOD);
     add("slash", VK_OEM_2);
+    add("forwardslash", VK_OEM_2);
     add("question", VK_OEM_2);
     add("backslash", VK_OEM_5);
     add("pipe", VK_OEM_5);
@@ -305,6 +383,32 @@ std::string KeyboardDevice::canonicalize(std::string name) {
     return name;
 }
 
+KeyboardDevice::PropertyAccess KeyboardDevice::propertyAccess(const std::string& name) {
+    const std::string key = canonicalize(name);
+    struct Property {
+        const char* name;
+        PropertyAccess access;
+    };
+    static const Property properties[] = {
+        {"anykey", PropertyAccess::Writable},
+        {"count", PropertyAccess::ReadOnly},
+        {"exists", PropertyAccess::ReadOnly},
+        {"present", PropertyAccess::ReadOnly},
+        {"repeatfakekeys", PropertyAccess::Writable},
+        {"repeatmultiplefakekeys", PropertyAccess::Writable},
+        {"repeatrate", PropertyAccess::Writable},
+        {"repeatdelay", PropertyAccess::Writable},
+        {"rawinput", PropertyAccess::Writable},
+        {"scancode", PropertyAccess::Writable},
+        {"vk", PropertyAccess::Writable},
+        {"row", PropertyAccess::ReadOnly},
+    };
+    for (const Property& property : properties) {
+        if (key == property.name) return property.access;
+    }
+    return PropertyAccess::Unknown;
+}
+
 bool KeyboardDevice::isKnownKey(const std::string& name) {
     auto parts = splitKeyCombo(name);
     if (parts.empty()) return false;
@@ -333,8 +437,9 @@ void KeyboardDevice::sendNamed(const std::string& key, bool down) {
     if (parseScanName(key, scan)) {
         INPUT in{};
         in.type = INPUT_KEYBOARD;
-        in.ki.wScan = scan;
-        in.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
+        in.ki.wScan = static_cast<WORD>(scan & 0xFF);
+        in.ki.dwFlags = KEYEVENTF_SCANCODE | ((scan & 0xE000) ? KEYEVENTF_EXTENDEDKEY : 0) |
+                        (down ? 0 : KEYEVENTF_KEYUP);
         SendInput(1, &in, sizeof(INPUT));
         return;
     }
@@ -349,6 +454,145 @@ void KeyboardDevice::sendNamed(const std::string& key, bool down) {
     unsigned short vk = vkFor(key);
     if (vk) sendVk(vk, down);
 }
+
+void KeyboardDevice::ensureRawInput() {
+    if (rawReady_ || dryRun) return;
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    const wchar_t* className = L"DarkPIERawKeyboard";
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = rawKeyboardProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = className;
+    RegisterClassExW(&wc);
+    hwnd_ = CreateWindowExW(0, className, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
+    if (!hwnd_) return;
+    SetWindowLongPtr(static_cast<HWND>(hwnd_), GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x06;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = static_cast<HWND>(hwnd_);
+    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        DestroyWindow(static_cast<HWND>(hwnd_));
+        hwnd_ = nullptr;
+        return;
+    }
+    rawReady_ = true;
+}
+
+void KeyboardDevice::pumpRawInput() {
+    if (!hwnd_) return;
+    MSG msg{};
+    while (PeekMessageW(&msg, static_cast<HWND>(hwnd_), 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+void KeyboardDevice::poll() {
+    if (!rawInput_) return;
+    ensureRawInput();
+    if (rawReady_) pumpRawInput();
+}
+
+void KeyboardDevice::handleRaw(void* headerDevice, unsigned short vk, unsigned short scan, unsigned short flags) {
+    (void)headerDevice;
+    if (!rawInput_) return;
+    unsigned short fullScan = scan & 0xFF;
+    if (flags & RI_KEY_E0) fullScan |= 0xE000;
+    if (vk == 0 || vk == 0xFF) vk = static_cast<unsigned short>(MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX));
+    if (!vk) return;
+    const bool down = (flags & RI_KEY_BREAK) == 0;
+    const bool extended = (fullScan & 0xE000) != 0;
+    unsigned short keyVk = vk;
+    if (vk == VK_SHIFT) keyVk = (fullScan & 0xFF) == 0x36 ? VK_RSHIFT : VK_LSHIFT;
+    else if (vk == VK_CONTROL) keyVk = extended ? VK_RCONTROL : VK_LCONTROL;
+    else if (vk == VK_MENU) keyVk = extended ? VK_RMENU : VK_LMENU;
+    const auto aliases = rawVkAliases(vk, fullScan);
+    if (down) {
+        for (unsigned short alias : aliases) rawHeldVk_.insert(alias);
+        rawLastVk_ = keyVk;
+        rawLastScan_ = fullScan;
+    } else {
+        for (unsigned short alias : aliases) rawHeldVk_.erase(alias);
+        if (rawLastVk_ == keyVk) {
+            rawLastVk_ = 0;
+            rawLastScan_ = 0;
+        }
+    }
+}
+
+unsigned short KeyboardDevice::currentVk(unsigned short& scan) const {
+    scan = 0;
+    if (rawInput_) {
+        if (rawLastVk_ && rawHeldVk_.count(rawLastVk_)) {
+            scan = rawLastScan_;
+            return rawLastVk_;
+        }
+        for (unsigned short vk : rawHeldVk_) {
+            if (vk) return vk;
+        }
+    }
+    if (!lastPressedKey_.empty() && desiredHeld_.count(lastPressedKey_)) {
+        const unsigned short vk = vkFor(lastPressedKey_);
+        if (vk) {
+            scan = scanCodeForVk(vk);
+            return vk;
+        }
+    }
+    if (dryRun) return 0;
+    for (const auto& entry : map_) {
+        const unsigned short vk = entry.second;
+        // VK_LBUTTON..VK_XBUTTON2 are mouse buttons, not keyboard keys.
+        if (vk <= VK_XBUTTON2) continue;
+        if ((GetAsyncKeyState(vk) & 0x8000) != 0) {
+            scan = scanCodeForVk(vk);
+            return vk;
+        }
+    }
+    return 0;
+}
+
+int KeyboardDevice::rowForVk(unsigned short vk) const {
+    if ((vk >= VK_F1 && vk <= VK_F24) || vk == VK_ESCAPE || vk == VK_SNAPSHOT ||
+        vk == VK_SCROLL || vk == VK_PAUSE) return 0;
+    if ((vk >= '0' && vk <= '9') || vk == VK_OEM_MINUS || vk == VK_OEM_PLUS ||
+        vk == VK_BACK || vk == VK_OEM_3) return 1;
+    if (vk == VK_TAB || (vk >= 'Q' && vk <= 'P') || vk == VK_OEM_4 || vk == VK_OEM_6) return 2;
+    if (vk == VK_CAPITAL || (vk >= 'A' && vk <= 'L') || vk == VK_OEM_1 || vk == VK_OEM_7 ||
+        vk == VK_RETURN) return 3;
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || (vk >= 'Z' && vk <= 'M') || vk == VK_OEM_COMMA ||
+        vk == VK_OEM_PERIOD || vk == VK_OEM_2 || vk == VK_RSHIFT) return 4;
+    if (vk == VK_CONTROL || vk == VK_MENU || vk == VK_LCONTROL || vk == VK_LWIN || vk == VK_LMENU || vk == VK_SPACE ||
+        vk == VK_RMENU || vk == VK_RWIN || vk == VK_APPS || vk == VK_RCONTROL) return 5;
+    if (vk == VK_INSERT || vk == VK_DELETE || vk == VK_HOME || vk == VK_END ||
+        vk == VK_PRIOR || vk == VK_NEXT || vk == VK_LEFT || vk == VK_RIGHT ||
+        vk == VK_UP || vk == VK_DOWN) return 6;
+    if ((vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) || vk == VK_MULTIPLY || vk == VK_ADD ||
+        vk == VK_SUBTRACT || vk == VK_DECIMAL || vk == VK_DIVIDE || vk == VK_NUMLOCK) return 7;
+    return -1;
+}
+
+void KeyboardDevice::injectScanCode(unsigned short scan) {
+    if (dryRun || !scan) return;
+    for (int i = 0; i < 2; ++i) {
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wScan = static_cast<WORD>(scan & 0xFF);
+        in.ki.dwFlags = KEYEVENTF_SCANCODE | ((scan & 0xE000) ? KEYEVENTF_EXTENDEDKEY : 0) |
+                        (i == 0 ? 0 : KEYEVENTF_KEYUP);
+        SendInput(1, &in, sizeof(INPUT));
+    }
+}
+
+void KeyboardDevice::injectVirtualKey(unsigned short vk) {
+    if (!vk) return;
+    sendVk(vk, true);
+    sendVk(vk, false);
+}
+
+double KeyboardDevice::systemRepeatRateHz() { return ::systemRepeatRateHz(); }
 
 Value KeyboardDevice::get(const std::string& keyName) {
     auto parts = splitKeyCombo(keyName);
@@ -366,8 +610,14 @@ Value KeyboardDevice::get(const std::string& keyName) {
     if (key == "repeatmultiplefakekeys") return Value::boolean(repeatMultipleFakeKeys_);
     if (key == "repeatrate") return Value::number(repeatRateHz_, "hz");
     if (key == "repeatdelay") return Value::number(repeatDelaySec_, "s");
-    if (key == "rawinput") return Value::boolean(true);
-    if (key == "scancode" || key == "vk" || key == "row") return Value::number(key == "row" ? -1 : 0);
+    if (key == "rawinput") return Value::boolean(rawInput_);
+    if (key == "scancode" || key == "vk" || key == "row") {
+        unsigned short scan = 0;
+        const unsigned short vk = currentVk(scan);
+        if (key == "scancode") return Value::number(vk ? scan : 0);
+        if (key == "vk") return Value::number(vk);
+        return Value::number(vk ? rowForVk(vk) : -1);
+    }
     if (desiredHeld_.count(key)) return Value::boolean(true);
     wchar_t ch = 0;
     WORD scan = 0;
@@ -375,6 +625,7 @@ Value KeyboardDevice::get(const std::string& keyName) {
         return Value::boolean(false);
     unsigned short vk = vkFor(key);
     if (!vk) return Value::boolean(false);
+    if (rawInput_) return Value::boolean(rawHeldVk_.count(vk) > 0);
     if (dryRun) return Value::boolean(false);
     return Value::boolean((GetAsyncKeyState(vk) & 0x8000) != 0);
 }
@@ -386,16 +637,8 @@ bool isModifierVk(unsigned short vk) {
            vk == VK_LWIN || vk == VK_RWIN;
 }
 
-bool isModifierKeyName(const std::string& key) {
-    return key == "shift" || key == "lshift" || key == "leftshift" ||
-           key == "rshift" || key == "rightshift" ||
-           key == "ctrl" || key == "control" || key == "lctrl" || key == "leftctrl" ||
-           key == "leftcontrol" || key == "lcontrol" || key == "rctrl" ||
-           key == "rightctrl" || key == "rightcontrol" ||
-           key == "alt" || key == "lalt" || key == "leftalt" || key == "ralt" ||
-           key == "rightalt" ||
-           key == "windows" || key == "win" || key == "leftwindows" || key == "lwin" ||
-           key == "rightwindows" || key == "rwin";
+bool KeyboardDevice::isModifierKeyName(const std::string& key) const {
+    return isModifierVk(vkFor(key));
 }
 
 unsigned short injectVk(unsigned short vk) {
@@ -450,8 +693,13 @@ void KeyboardDevice::setHeld(const std::string& keyName, bool down) {
     WORD scan = 0;
     if (!map_.count(key) && !parseUnicodeName(key, ch) && !parseScanName(key, scan) && !appCommandFor(key))
         return;
-    if (down) desiredHeld_.insert(key);
-    else desiredHeld_.erase(key);
+    if (down) {
+        if (desiredHeld_.insert(key).second) lastPressedKey_ = key;
+    } else {
+        desiredHeld_.erase(key);
+        repeatNextMs_.erase(key);
+        if (lastPressedKey_ == key) lastPressedKey_.clear();
+    }
 }
 
 void KeyboardDevice::press(const std::string& keyName) {
@@ -466,12 +714,18 @@ void KeyboardDevice::release(const std::string& keyName) {
     for (const auto& p : parts) {
         unsigned short vk = vkFor(p);
         desiredHeld_.erase(p);
+        repeatNextMs_.erase(p);
+        if (lastPressedKey_ == p) lastPressedKey_.clear();
         if (vk) sendVk(vk, false);
         physicallyHeld_.erase(p);
     }
 }
 
-void KeyboardDevice::releaseAllHeld() { desiredHeld_.clear(); }
+void KeyboardDevice::releaseAllHeld() {
+    desiredHeld_.clear();
+    repeatNextMs_.clear();
+    lastPressedKey_.clear();
+}
 
 void KeyboardDevice::typeText(const std::string& text) {
     if (dryRun) return;
@@ -487,10 +741,34 @@ void KeyboardDevice::typeText(const std::string& text) {
 
 void KeyboardDevice::setProperty(const std::string& name, const Value& value) {
     std::string key = canonicalize(name);
-    if (key == "repeatfakekeys") repeatFakeKeys_ = value.isTruthy();
+    if (key == "rawinput") {
+        rawInput_ = value.isTruthy();
+        if (rawInput_) {
+            ensureRawInput();
+            if (rawReady_) pumpRawInput();
+        }
+        if (!rawInput_) {
+            rawHeldVk_.clear();
+            rawLastVk_ = 0;
+            rawLastScan_ = 0;
+        }
+    } else if (key == "scancode") {
+        const double number = value.asNumber();
+        if (number > 0 && number <= 0xFFFF) injectScanCode(static_cast<unsigned short>(number));
+    } else if (key == "vk") {
+        const double number = value.asNumber();
+        if (number > 0 && number <= 0xFFFF) injectVirtualKey(static_cast<unsigned short>(number));
+    } else if (key == "row") {
+        // Row is a read-only description of the key that is down.
+    } else if (key == "repeatfakekeys") repeatFakeKeys_ = value.isTruthy();
     else if (key == "repeatmultiplefakekeys") repeatMultipleFakeKeys_ = value.isTruthy();
-    else if (key == "repeatrate") repeatRateHz_ = value.asNumber();
-    else if (key == "repeatdelay") repeatDelaySec_ = value.asNumber();
+    else if (key == "repeatrate") {
+        const double rate = value.asNumber();
+        repeatRateHz_ = std::isfinite(rate) && rate > 0 ? rate : 0;
+    } else if (key == "repeatdelay") {
+        const double delay = value.asNumber();
+        repeatDelaySec_ = std::isfinite(delay) && delay > 0 ? delay : 0;
+    }
     else setHeld(name, value.isTruthy());
 }
 
@@ -524,6 +802,7 @@ int KeyboardDevice::keyboardCount() const {
 
 bool KeyboardDevice::anyKeyDown() const {
     if (!desiredHeld_.empty()) return true;
+    if (rawInput_) return !rawHeldVk_.empty();
     if (dryRun) return false;
     for (const auto& kv : map_) {
         if ((GetAsyncKeyState(kv.second) & 0x8000) != 0) return true;
@@ -548,7 +827,7 @@ void KeyboardDevice::removeSwallowHook() {
 void KeyboardDevice::reset() {
     desiredHeld_.clear();
     std::vector<std::string> held(physicallyHeld_.begin(), physicallyHeld_.end());
-    std::sort(held.begin(), held.end(), [](const std::string& a, const std::string& b) {
+    std::sort(held.begin(), held.end(), [this](const std::string& a, const std::string& b) {
         const int pa = isModifierKeyName(a) ? 1 : 0;
         const int pb = isModifierKeyName(b) ? 1 : 0;
         if (pa != pb) return pa < pb;
@@ -556,16 +835,23 @@ void KeyboardDevice::reset() {
     });
     for (const auto& key : held) sendNamed(key, false);
     physicallyHeld_.clear();
+    repeatNextMs_.clear();
+    lastPressedKey_.clear();
+    rawHeldVk_.clear();
+    rawLastVk_ = 0;
+    rawLastScan_ = 0;
+    rawInput_ = false;
     removeSwallowHook();
     swallowedVk_.clear();
 }
 
 void KeyboardDevice::endFrame() {
+    const long long now = nowMs();
     std::vector<std::string> toPress;
     for (const auto& key : desiredHeld_) {
         if (!physicallyHeld_.count(key)) toPress.push_back(key);
     }
-    std::sort(toPress.begin(), toPress.end(), [](const std::string& a, const std::string& b) {
+    std::sort(toPress.begin(), toPress.end(), [this](const std::string& a, const std::string& b) {
         const int pa = isModifierKeyName(a) ? 0 : 1;
         const int pb = isModifierKeyName(b) ? 0 : 1;
         if (pa != pb) return pa < pb;
@@ -574,13 +860,17 @@ void KeyboardDevice::endFrame() {
     for (const auto& key : toPress) {
         sendNamed(key, true);
         physicallyHeld_.insert(key);
+        if (repeatFakeKeys_ && !appCommandFor(key)) {
+            const long long delay = static_cast<long long>(repeatDelaySec_ * 1000.0 + 0.5);
+            repeatNextMs_[key] = now + std::max<long long>(0, delay);
+        }
     }
 
     std::vector<std::string> toRelease;
     for (const auto& key : physicallyHeld_) {
         if (!desiredHeld_.count(key)) toRelease.push_back(key);
     }
-    std::sort(toRelease.begin(), toRelease.end(), [](const std::string& a, const std::string& b) {
+    std::sort(toRelease.begin(), toRelease.end(), [this](const std::string& a, const std::string& b) {
         const int pa = isModifierKeyName(a) ? 1 : 0;
         const int pb = isModifierKeyName(b) ? 1 : 0;
         if (pa != pb) return pa < pb;
@@ -589,5 +879,50 @@ void KeyboardDevice::endFrame() {
     for (const auto& key : toRelease) {
         sendNamed(key, false);
         physicallyHeld_.erase(key);
+        repeatNextMs_.erase(key);
+    }
+
+    if (!repeatFakeKeys_) {
+        repeatNextMs_.clear();
+        return;
+    }
+
+    // Normal keyboards repeat only the most recently pressed key. GlovePIE's
+    // RepeatMultipleFakeKeys=false switches to repeating every held key.
+    std::vector<std::string> repeatKeys;
+    if (!repeatMultipleFakeKeys_) {
+        repeatKeys.assign(physicallyHeld_.begin(), physicallyHeld_.end());
+    } else {
+        if (!lastPressedKey_.empty() && physicallyHeld_.count(lastPressedKey_)) {
+            repeatKeys.push_back(lastPressedKey_);
+        }
+        if (repeatKeys.empty() && !physicallyHeld_.empty()) {
+            lastPressedKey_ = *physicallyHeld_.begin();
+            repeatKeys.push_back(lastPressedKey_);
+        }
+    }
+
+    double rate = repeatRateHz_ > 0 ? repeatRateHz_ : systemRepeatRateHz();
+    if (!std::isfinite(rate) || rate <= 0) rate = 30.0;
+    const long long interval = std::max<long long>(1, static_cast<long long>(1000.0 / rate + 0.5));
+    const long long delay = static_cast<long long>(std::max(0.0, repeatDelaySec_) * 1000.0 + 0.5);
+    for (const auto& key : repeatKeys) {
+        if (appCommandFor(key)) continue;
+        auto it = repeatNextMs_.find(key);
+        if (it == repeatNextMs_.end()) {
+            repeatNextMs_[key] = now + delay;
+            continue;
+        }
+        if (now < it->second) continue;
+        sendNamed(key, true);
+        it->second = now + interval;
+    }
+    for (auto it = repeatNextMs_.begin(); it != repeatNextMs_.end();) {
+        if (!physicallyHeld_.count(it->first)) it = repeatNextMs_.erase(it);
+        else ++it;
+    }
+    if (!lastPressedKey_.empty() && !physicallyHeld_.count(lastPressedKey_)) {
+        lastPressedKey_.clear();
+        if (!physicallyHeld_.empty()) lastPressedKey_ = *physicallyHeld_.begin();
     }
 }

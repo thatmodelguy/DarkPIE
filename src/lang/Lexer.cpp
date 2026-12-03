@@ -8,9 +8,60 @@ std::string toLower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
+
+struct Keyword {
+    const char* name;
+    TokenKind kind;
+};
+
+const std::vector<Keyword>& keywordTable() {
+    static const std::vector<Keyword> table = {
+        {"if", TokenKind::If},
+        {"then", TokenKind::Then},
+        {"else", TokenKind::Else},
+        {"elseif", TokenKind::ElseIf},
+        {"elsif", TokenKind::ElseIf},
+        {"end", TokenKind::EndKw},
+        {"endif", TokenKind::EndIf},
+        {"and", TokenKind::And},
+        {"but", TokenKind::And},
+        {"or", TokenKind::Or},
+        {"xor", TokenKind::Xor},
+        {"not", TokenKind::Not},
+        {"mod", TokenKind::Mod},
+        {"div", TokenKind::Div},
+        {"shl", TokenKind::ShlOp},
+        {"shr", TokenKind::ShrOp},
+        {"times", TokenKind::Star},
+        {"in", TokenKind::In},
+        {"var", TokenKind::Var},
+        {"wait", TokenKind::Wait},
+        {"begin", TokenKind::Begin},
+        {"while", TokenKind::While},
+        {"do", TokenKind::Do},
+        {"for", TokenKind::For},
+        {"to", TokenKind::To},
+        {"downto", TokenKind::DownTo},
+        {"step", TokenKind::Step},
+        {"neither", TokenKind::Neither},
+        {"nor", TokenKind::Nor},
+        {"true", TokenKind::True},
+        {"false", TokenKind::False},
+    };
+    return table;
+}
 }
 
 Lexer::Lexer(std::string source) : src_(std::move(source)) {}
+
+const std::vector<std::string>& Lexer::keywords() {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> out;
+        for (const auto& keyword : keywordTable()) out.push_back(keyword.name);
+        return out;
+    }();
+    return names;
+}
 
 char Lexer::peek(size_t off) const {
     if (i_ + off >= src_.size()) return '\0';
@@ -102,41 +153,13 @@ Token Lexer::identifierOrKeyword() {
         if (atEnd()) return make(TokenKind::Eof, "", line_, column_);
         return tokenizeOne();
     }
-    static const std::unordered_map<std::string, TokenKind> keywords = {
-        {"if", TokenKind::If},
-        {"then", TokenKind::Then},
-        {"else", TokenKind::Else},
-        {"elseif", TokenKind::ElseIf},
-        {"elsif", TokenKind::ElseIf},
-        {"end", TokenKind::EndKw},
-        {"endif", TokenKind::EndIf},
-        {"and", TokenKind::And},
-        {"but", TokenKind::And},
-        {"or", TokenKind::Or},
-        {"xor", TokenKind::Xor},
-        {"not", TokenKind::Not},
-        {"mod", TokenKind::Mod},
-        {"div", TokenKind::Div},
-        {"shl", TokenKind::ShlOp},
-        {"shr", TokenKind::ShrOp},
-        {"times", TokenKind::Star},
-        {"in", TokenKind::In},
-        {"var", TokenKind::Var},
-        {"wait", TokenKind::Wait},
-        {"begin", TokenKind::Begin},
-        {"while", TokenKind::While},
-        {"do", TokenKind::Do},
-        {"for", TokenKind::For},
-        {"to", TokenKind::To},
-        {"downto", TokenKind::DownTo},
-        {"step", TokenKind::Step},
-        {"neither", TokenKind::Neither},
-        {"nor", TokenKind::Nor},
-        {"true", TokenKind::True},
-        {"false", TokenKind::False},
-    };
-    auto it = keywords.find(lower);
-    if (it != keywords.end()) {
+    static const std::unordered_map<std::string, TokenKind> keywordMap = [] {
+        std::unordered_map<std::string, TokenKind> map;
+        for (const auto& keyword : keywordTable()) map.emplace(keyword.name, keyword.kind);
+        return map;
+    }();
+    auto it = keywordMap.find(lower);
+    if (it != keywordMap.end()) {
         // "Key.End" must be a property, not the end-of-block keyword.
         if (lastKind_ == TokenKind::Dot) return make(TokenKind::Identifier, lower, line, col);
         return make(it->second, lower, line, col);

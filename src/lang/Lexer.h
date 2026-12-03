@@ -10,6 +10,9 @@ public:
     explicit Lexer(std::string source);
     std::vector<Token> tokenize();
 
+    // Every keyword spelling the lexer recognises, for syntax highlighting.
+    static const std::vector<std::string>& keywords();
+
 private:
     std::string src_;
     size_t i_ = 0;

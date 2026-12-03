@@ -17,8 +17,15 @@ Exact release version to publish, for example 0.2.0. Defaults to the next patch.
 Optional Markdown file for the GitHub release body. A SHA-256 line is appended
 when the file does not already contain one.
 
+.PARAMETER DryRun
+Run the version bump, build, tests, packaging, and checks, then restore
+CMakeLists.txt. No commit, tag, push, or GitHub release is created.
+
 .EXAMPLE
 .\scripts\release.ps1
+
+.EXAMPLE
+.\scripts\release.ps1 -DryRun
 
 .EXAMPLE
 .\scripts\release.ps1 -Version 0.2.0 -ReleaseNotesFile .\release-notes.md
@@ -26,7 +33,8 @@ when the file does not already contain one.
 [CmdletBinding()]
 param(
     [string]$Version,
-    [string]$ReleaseNotesFile
+    [string]$ReleaseNotesFile,
+    [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
@@ -146,8 +154,20 @@ function New-PortablePackage {
     $stagedExe = Join-Path $stagedApp "DarkPIE.exe"
     Copy-Item -LiteralPath (Join-Path $BuildDirectory "Release\DarkPIE.exe") -Destination $stagedExe
     Copy-MsvcRuntime -Destination $stagedApp
-    & $WindDeployQt --release $stagedExe | Out-Host
-    Assert-LastExit "windeployqt"
+
+    # windeployqt writes non-fatal warnings to stderr; do not let
+    # $ErrorActionPreference turn them into terminating errors.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $WindDeployQt --release $stagedExe | Out-Host
+        $deployExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($deployExit -ne 0) {
+        throw "windeployqt failed with exit code $deployExit."
+    }
 
     if (-not (Test-Path -LiteralPath (Join-Path $stagedApp "vcruntime140.dll"))) {
         throw "The portable package is missing the Visual C++ runtime."
@@ -176,7 +196,6 @@ function New-PortablePackage {
     return [pscustomobject]@{
         Zip = $finalZip
         Hash = $hash
-        Version = $ReleaseVersion
     }
 }
 
@@ -204,7 +223,7 @@ if ($branch -ne "main") {
     throw "Releases must be prepared from main, not '$branch'."
 }
 
-& git fetch origin --tags | Out-Host
+& git fetch origin --tags
 Assert-LastExit "git fetch"
 $behind = [int]((& git rev-list --count HEAD..origin/main).Trim())
 Assert-LastExit "git remote comparison"
@@ -240,8 +259,10 @@ if ($LASTEXITCODE -eq 0) {
     throw "Tag $tagName already exists."
 }
 
-& gh release view $tagName --json name 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+$releaseList = & gh release list --limit 100 --json tagName
+Assert-LastExit "gh release list"
+$existingRelease = $releaseList | ConvertFrom-Json | Where-Object { $_.tagName -eq $tagName }
+if ($existingRelease) {
     throw "GitHub release $tagName already exists."
 }
 
@@ -256,7 +277,6 @@ $cmake = Find-CMake
 $windeployqt = Find-WinDeployQt
 $buildDirectory = Join-Path $RepoRoot "build"
 $versionBumped = $false
-$package = $null
 $notesFile = $null
 
 try {
@@ -267,6 +287,10 @@ try {
         1)
     [System.IO.File]::WriteAllText($cmakeFile, $updatedCmake, [System.Text.UTF8Encoding]::new($false))
     $versionBumped = $true
+
+    Write-Step "Checking the version change"
+    & git diff --check
+    Assert-LastExit "git diff --check"
 
     Write-Step "Configuring"
     & $cmake -S $RepoRoot -B $buildDirectory
@@ -289,11 +313,27 @@ try {
     Write-Host "    $($package.Zip)"
     Write-Host "    SHA-256: $($package.Hash)"
 
+    if ($DryRun) {
+        Write-Step "Dry run complete; restoring CMakeLists.txt"
+        & git restore --source=HEAD --staged --worktree -- CMakeLists.txt
+        Assert-LastExit "git restore CMakeLists.txt"
+        $versionBumped = $false
+        $remaining = & git status --porcelain
+        Assert-LastExit "git status"
+        if ($remaining) {
+            throw "Dry run left tracked changes behind:`n$remaining"
+        }
+        Write-Host ""
+        Write-Host "Dry run validated DarkPIE $Version" -ForegroundColor Green
+        Write-Host "  Package: $($package.Zip)"
+        Write-Host "  SHA-256: $($package.Hash)"
+        Write-Host "  Not committed, tagged, pushed, or released."
+        return
+    }
+
     Write-Step "Committing version bump"
     & git add -- CMakeLists.txt
     Assert-LastExit "git add"
-    & git diff --cached --check
-    Assert-LastExit "git diff --check"
     & git commit -m "Release DarkPIE $Version."
     Assert-LastExit "git commit"
     $versionBumped = $false

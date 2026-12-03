@@ -47,10 +47,11 @@ For physical-controller checks, use the [controller hardware checklist](docs/con
 .\scripts\release.ps1
 ```
 
-Pass an explicit version or release notes when needed:
+Pass an explicit version or release notes when needed, or use `-DryRun` to build, test, package, and validate without publishing:
 
 ```powershell
 .\scripts\release.ps1 -Version 0.2.0 -ReleaseNotesFile .\release-notes.md
+.\scripts\release.ps1 -DryRun
 ```
 
 ## Example scripts

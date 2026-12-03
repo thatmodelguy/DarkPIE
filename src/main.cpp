@@ -1,3 +1,4 @@
+#include "Version.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 
@@ -8,6 +9,7 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("DarkPIE"));
+    app.setApplicationVersion(QStringLiteral(DARKPIE_VERSION));
     app.setOrganizationName(QStringLiteral("DarkPIE"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/darkpie.png")));
     applyDarkPieTheme(app, loadDarkPieThemeId());

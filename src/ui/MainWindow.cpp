@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "ScriptEditor.h"
 #include "Theme.h"
+#include "Version.h"
 
 #include "devices/SpeechDevice.h"
 #include "lang/Lexer.h"
@@ -81,7 +82,7 @@ bool hasErrorAt(const std::vector<ParseError>& errors, int line, int column) {
 }
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("DarkPIE"));
+    setWindowTitle(QStringLiteral(DARKPIE_VERSION_DISPLAY));
     resize(1100, 720);
 
     auto* root = new QWidget(this);
@@ -371,8 +372,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* statusDot = new QLabel(QStringLiteral("●"));
     statusDot->setObjectName(QStringLiteral("statusDot"));
     statusLabel_ = new QLabel(QStringLiteral("Stopped"));
+    auto* versionLabel = new QLabel(QStringLiteral("v%1").arg(QStringLiteral(DARKPIE_VERSION)));
+    versionLabel->setToolTip(QStringLiteral("DarkPIE %1").arg(QStringLiteral(DARKPIE_VERSION)));
     statusBar()->addWidget(statusDot);
     statusBar()->addWidget(statusLabel_, 1);
+    statusBar()->addPermanentWidget(versionLabel);
 
     connect(&engine_, &Engine::debugMessage, this, [this](const QString& t) {
         debug_->appendPlainText(t);
@@ -436,7 +440,7 @@ void MainWindow::updateTitle() {
     auto* ed = currentEditor();
     QString name = currentPath().isEmpty() ? QStringLiteral("untitled.pie") : QFileInfo(currentPath()).fileName();
     if (ed && ed->document()->isModified()) name += QLatin1Char('*');
-    setWindowTitle(name + QStringLiteral(" — DarkPIE"));
+    setWindowTitle(name + QStringLiteral(" — ") + QStringLiteral(DARKPIE_VERSION_DISPLAY));
 }
 
 void MainWindow::newFile() { addTab({}, {}); }

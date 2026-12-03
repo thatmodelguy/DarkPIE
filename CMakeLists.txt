@@ -16,6 +16,10 @@ if(WIN32)
     enable_language(RC)
 endif()
 
+# Keep the CMake project version as the single source for the UI and Windows metadata.
+configure_file(src/Version.h.in "${CMAKE_CURRENT_BINARY_DIR}/Version.h" @ONLY)
+configure_file(res/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
+
 add_library(darkpie_core STATIC
     src/lang/Lexer.cpp
     src/lang/Parser.cpp
@@ -43,6 +47,10 @@ add_executable(DarkPIE WIN32
     res/darkpie.qrc
     res/app.rc
 )
+target_include_directories(DarkPIE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+if(WIN32)
+    target_sources(DarkPIE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
+endif()
 target_link_libraries(DarkPIE PRIVATE darkpie_core Qt6::Widgets)
 if(MSVC)
     target_link_options(DarkPIE PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
